@@ -36,6 +36,7 @@ The results are now available in output JSON files. A JSON file is a text file w
            "ligands": [
                {
                    "class": "octahedral",
+                   "descriptor": "@OCT{Al,F,F,F,O,O,O}",
                    "procrustes": 0.067,
                    "coordination": 6,
                    "count": 33,
@@ -49,7 +50,9 @@ The results are now available in output JSON files. A JSON file is a text file w
                                "residue": "AF3",
                                "sequence": 302,
                                "icode": ".",
-                               "altloc": ""
+                               "altloc": "",
+                               "symmetry": 0,
+                               "operator": "x,y,z"
                            },
                            "distance": [
                                1.82
@@ -69,7 +72,9 @@ The results are now available in output JSON files. A JSON file is a text file w
                                "residue": "AF3",
                                "sequence": 302,
                                "icode": ".",
-                               "altloc": ""
+                               "altloc": "",
+                               "symmetry": 0,
+                               "operator": "x,y,z"
                            },
                            "ligand2": {
                                "name": "F1",
@@ -78,7 +83,9 @@ The results are now available in output JSON files. A JSON file is a text file w
                                "residue": "AF3",
                                "sequence": 302,
                                "icode": ".",
-                               "altloc": ""
+                               "altloc": "",
+                               "symmetry": 0,
+                               "operator": "x,y,z"
                            },
                            "angle": 90.0,
                            "std": 5.0
@@ -94,7 +101,9 @@ The results are now available in output JSON files. A JSON file is a text file w
                                "residue": "PO4",
                                "sequence": 303,
                                "icode": ".",
-                               "altloc": ""
+                               "altloc": "",
+                               "symmetry": 0,
+                               "operator": "x,y,z"
                            },
                            "distance": [
                                1.88
@@ -110,7 +119,7 @@ The results are now available in output JSON files. A JSON file is a text file w
        }
    ]
 
-For every metal atom, possible coordinations are reported. In this case, there is only one metal atom reported: AF3 A302/AL. For this atom, only one coordination is described: octahedral class with a coordination of six. The procrustes score is 0.067 which means a good agreement of the coordination geometry of aluminium in the 4dl8 structure in comparison with the reference structures which were used by *MetalCoord*. (A higher procrustes score denotes a worse agreement.)
+For every metal atom, possible coordinations are reported. In this case, there is only one metal atom reported: AF3 A302/AL. For this atom, only one coordination is described: octahedral class with a coordination of six. The descriptor ``@OCT{Al,F,F,F,O,O,O}`` summarises it compactly: the class code (OCT for octahedral) followed by the elements of the metal and its coordinating atoms. The procrustes score is 0.067 which means a good agreement of the coordination geometry of aluminium in the 4dl8 structure in comparison with the reference structures which were used by *MetalCoord*. (A higher procrustes score denotes a worse agreement.)
 
 Further, for a particular metal atom considering a particular coordination, the report consists of three sections: *base*, *angles* and *pdb*.  All the stated ideal values have also their standard deviations denoted as *std*.
 
@@ -118,20 +127,35 @@ Further, for a particular metal atom considering a particular coordination, the 
  - The section *angles* refers to ideal angles.
  - The section *pdb* refers to intermolecular ideal distances. This information is to be used for the definition of connections in a mmCIF file (formerly also known as LINK records in the PDB file format).
 
-We can now generate external bond length and angle restraints for *Refmacat* or *Servalcat* using the script *json2restraints.py*. We have to specify all the JSON files from *MetalCoord*. We also need to specify the structure model PDB/mmCIF file to apply the connections reported in the *pdb* section::
+We can now generate external bond length and angle restraints for *Servalcat*, *Refmacat*, *Coot*, *Phenix* or *Buster* using the script *json2restraints.py*. We have to specify all the JSON files from *MetalCoord*. We also need to specify the structure model PDB/mmCIF file to apply the connections reported in the *pdb* section::
 
-   python json2restraints.py -i 4dl8_AF3_mc.json 4dl8_MG_mc.json 4dl8_NA_mc.json -p 4dl8.cif -o 4dl8_mc_restraints
+   ccp4-python json2restraints.py -i 4dl8_AF3_mc.json 4dl8_MG_mc.json 4dl8_NA_mc.json -p 4dl8.cif -o 4dl8_mc_restraints
 
-The script creates five files:
+The script creates these files:
 
- - 4dl8_mc_restraints.txt is a keyword file for *Servalcat* or *Refmacat* containing the external bond length and angle restraints based on a coordination class with the lowest procrustes score.
+ - 4dl8_mc_restraints.txt is a keyword file for *Servalcat* or *Refmacat* containing the external bond length and angle restraints based on the best matching coordination class (a grouped-fallback class with centroids is preferred if available).
+ - 4dl8_mc_restraints.json is a keyword file for *Servalcat* (version 0.4.150 or later) in the new format containing the same external restraints. Restraints for grouped ligand atoms (*e.g.* bidentate carboxylate oxygens) are given as restraints to their centroid (cdist, cangl).
+ - 4dl8_mc_restraints.yaml is a configuration file for *Servalcat* (version 0.4.150 or later) specifying 4dl8_mc_restraints.json as a file with external restraints. It can be used as ``servalcat refine_xtal_norefmac ... --config 4dl8_mc_restraints.yaml``. Note that the path to 4dl8_mc_restraints.json is relative to the directory where *Servalcat* is run.
  - 4dl8_mc_restraints_coot.txt is the same keyword file in a simplified format which is compatible with *Coot*. It can be loaded in Coot using Calculate -> Modules -> Restraints and then Restraints -> Read Refmac Extra Restraints. The file does not include restraints for atoms with alternative conformations and atoms from symmetry-related molecules.
- - 4dl8_mc_restraints.params is a keyword file compatible with *Phenix.refine*. The file does not include restraints for atoms from symmetry-related molecules.
- - 4dl8_mc_restraints.mmcif and 4dl8_mc_restraints.pdb are structure models with modified connection/link records: The original metal-related connection/link records specified in the input PDB/mmCIF file were deleted and then the metal-related links were added again from scratch based on the MetalCoord analysis. To turn off the deletion step, an extra option ``--keep-links`` can be used but a user should be very careful and check the result to avoid inconsistencies in the connection/link records.
+ - 4dl8_mc_restraints.params is a keyword file compatible with *Phenix.refine*. The file does not include restraints for atoms from symmetry-related molecules. As *Phenix* keeps only one restraint for the same atoms, only one variant of each bond length restraint is included: by default the variant closest to the distance in the structure model (see the option ``--distance-variant``).
+ - 4dl8_mc_restraints_buster.txt is a file with restraints for *Buster* (``refine ... -restraints 4dl8_mc_restraints_buster.txt``). Angle targets and sigmas are given in radians as *Buster* requires. The file does not include restraints for atoms from symmetry-related molecules and, as for *Phenix*, only one variant of each bond length restraint is included.
+ - 4dl8_mc_restraints.mmcif and 4dl8_mc_restraints.pdb are structure models with modified connection/link records: The original metal-related connection/link records specified in the input PDB/mmCIF file are deleted and then the metal-related links are added again from scratch based on the MetalCoord analysis. For grouped ligand atoms collapsed to a centroid, a link is created to each atom of the group. To turn off the deletion step, an extra option ``--keep-links`` can be used but a user should be very careful and check the result to avoid inconsistencies in the connection/link records.
+ - 4dl8_mc_restraints_buster.pdb is the same structure model as 4dl8_mc_restraints.pdb but without any links of the metals from the *MetalCoord* JSON files as their coordination is handled by the restraints in 4dl8_mc_restraints_buster.txt. Other links (e.g. disulfide bridges) are kept.
+
+Note that centroid restraints are supported only in the *Servalcat* JSON format. Therefore, files other than 4dl8_mc_restraints.json (and 4dl8_mc_restraints.yaml referring to it) do not contain any restraints for grouped ligand atoms collapsed to a centroid in a grouped-fallback coordination class.
 
 Now we can refine the structure model in *Servalcat* using the external restraints::
 
    servalcat refine_xtal_norefmac --hklin 4dl8-sf.cif --model 4dl8_mc_restraints.mmcif -s xray --keyword_file 4dl8_mc_restraints.txt -o 4dl8_servalcat
+
+Similarly, the external restraints can be used in *Phenix.refine*::
+
+   phenix.refine 4dl8_mc_restraints.pdb 4dl8-sf.cif 4dl8_mc_restraints.params
+
+or in *Buster* which requires the diffraction data in the MTZ format::
+
+   gemmi cif2mtz 4dl8-sf.cif 4dl8-sf.mtz
+   refine -p 4dl8_mc_restraints_buster.pdb -m 4dl8-sf.mtz -restraints 4dl8_mc_restraints_buster.txt -d 4dl8_buster
 
 After the refinement, the bond length and angle outliers reported in the refinement log file should be checked.
 
@@ -160,7 +184,8 @@ However, for the copper ion A401/CU, there is a reported coordination of 4 and a
         "ligands": [
             {
                 "class": "tetrahedral",
-                "procrustes": 0.235,
+                "descriptor": "@TET{Cu,N,N,S,S}",
+                "procrustes": 0.236,
                 "coordination": 4,
                 "count": 328,
                 "description": "Strict correspondence",
@@ -182,7 +207,8 @@ However, for the copper ion A401/CU, there is a reported coordination of 4 and a
                             "sequence": 298,
                             "icode": ".",
                             "altloc": "",
-                            "symmetry": 0
+                            "symmetry": 0,
+                            "operator": "x,y,z"
                         },
                         "distance": [
                             2.4
@@ -203,7 +229,7 @@ When the structure is inspected *e.g.* in *Coot*, it is obvious that this ideal 
 
    metalCoord stats -l CU -p 3kw8.cif -o 3kw8_CU_mc-d0p4.json -d 0.4
 
-In the output file 3kw8_FE_mc-d0p4.json, we can now see that the reported coordination for A401/CU is three, the procrustes score is improved and the atom A298/SD is not taken into account.
+In the output file 3kw8_CU_mc-d0p4.json, we can now see that the reported coordination for A401/CU is three, the procrustes score is improved and the atom A298/SD is not taken into account.
 
 An alternative way how to achieve the same is to set the optional argument ``-c MAXIMUM_COORDINATION`` to specify a lower maximum coordination number::
 
@@ -229,19 +255,20 @@ Metal-atom-atom-Metal triangles
 
 A special category of the metal containing ligands are molecules which include a *triangle* of interactions: metal-atom-atom-metal where the last and the first metal is the same. An example of a such case is the Cu2O2 cluster (monomer code `CUO <https://www.rcsb.org/ligand/CUO>`_) in the crystal structure of hemocyanin functional unit CCHB-g (PDB entry `8tnv <https://www3.rcsb.org/structure/8tnv>`_). In the cluster, there are triangles CU1-O1-O2-CU1 and CU2-O1-O2-CU2.
 
-In these cases, the non-metal atom pairs (oxygen atoms O1 and O2 in the example case) cause issues in the *MetalCoord* analysis as it is difficult to characterise an interaction between them. Thus, the following procedure is currently recommended:
+In these cases, the non-metal atom pairs (oxygen atoms O1 and O2 in the example case) cause issues in the *MetalCoord* analysis as it is difficult to characterise an interaction between them. Let’s download the structure model and diffraction data in one directory:
+
+ - https://files.rcsb.org/download/8tnv.cif
+ - https://files.rcsb.org/download/8tnv-sf.cif
+
+The following procedure is currently recommended:
 
 1) Identification of the metal-atom-atom-metal interactions in an input PDB/mmCIF file. Extracting the relevant non-metal atom pairs.
 
-2) Declaration of a new helper atom which is placed in between the atoms in the identified pairs. The original pairs of atoms are temporarily deleted from the structure. The information about the atom pairs is kept in a new separate file with the suffix ``_nopairs_equivalents.json``. Let’s download the structure model and diffraction data in one directory:
+2) Replacement of each identified atom pair with a single helper atom placed in between them: the first atom of the pair (in alphabetical order, *e.g.* O1) is moved to the midpoint of the pair and the second one (*e.g.* O2) is temporarily deleted from the structure. The modified structure is saved with the suffix ``_nopairs``. The information about the atom pairs is kept in a new separate file with the suffix ``_nopairs_equivalents.json``.
 
-   https://files.rcsb.org/download/8tnv.cif
+   The first two steps are automated in an extra script ``triangles.py``::
 
-   https://files.rcsb.org/download/8tnv-sf.cif
-
-   The first two steps are automated in an extra script ``traingles.py``::
-
-    python traingles.py 8tnv.cif
+    ccp4-python triangles.py 8tnv.cif
 
 3) Then *MetalCoord* can be run using the temporary structure as input::
 
@@ -249,7 +276,7 @@ In these cases, the non-metal atom pairs (oxygen atoms O1 and O2 in the example 
 
 4) Generate the external restraints while applying the bond length for the helper atom to the whole pair of atoms. The bond angle restraints for these atoms are not applied::
 
-    python3 json2restraints.py -i 8tnv_nopairs_mc.json -o 8tnv_mc_restraints -p 8tnv.cif -e 8tnv_nopairs_equivalents.json
+    ccp4-python json2restraints.py -i 8tnv_nopairs_mc.json -o 8tnv_mc_restraints -p 8tnv.cif -e 8tnv_nopairs_equivalents.json
 
 At the end of the file ``8tnv_mc_restraints.txt``, these lines describing the distance of the pairs of atoms can be added manually::
 
@@ -260,6 +287,6 @@ The dictionary file CUO.cif should be available in the CCP4 monomer library or c
 
    servalcat refine_xtal_norefmac --hklin 8tnv-sf.cif --model 8tnv_mc_restraints.mmcif -s xray --ncsr --ligand CUO.cif --keyword_file 8tnv_mc_restraints.txt -o 8tnv_servalcat_restraints --adp aniso
 
-Other examples of monomers with such traingles are `C4R <https://www.rcsb.org/ligand/C4R>`_, `DVW <https://www.rcsb.org/ligand/DVW>`_, `J9H <https://www.rcsb.org/ligand/J9H>`_, `RMD <https://www.rcsb.org/ligand/RMD>`_. A special case is `PLL <https://www.rcsb.org/ligand/PLL>`_ where three atoms would need to be replaced with one.
+Other examples of monomers with such triangles are `C4R <https://www.rcsb.org/ligand/C4R>`_, `DVW <https://www.rcsb.org/ligand/DVW>`_, `J9H <https://www.rcsb.org/ligand/J9H>`_, `RMD <https://www.rcsb.org/ligand/RMD>`_. A special case is `PLL <https://www.rcsb.org/ligand/PLL>`_ where three atoms would need to be replaced with one.
 
 Note: From these considerations, we exclude *sandwich*-like metal containing ligands or cases where both non-metal atoms involved above are members of the same ring, *e.g.* monomer codes `JSC <https://www.rcsb.org/ligand/JSC>`_ or `4IR <https://www.rcsb.org/ligand/4IR>`_.
