@@ -5,6 +5,12 @@ import gemmi
 from tqdm import tqdm
 from metalCoord.analysis.classes import Classificator
 from metalCoord.analysis.data import DB
+from metalCoord.analysis.grouping import (
+    create_grouped_view,
+    get_grouped_view,
+    is_grouped_candidate,
+    mark_grouped_candidate,
+)
 from metalCoord.analysis.cod import (
     StrictCandidateFinder,
     ElementCandidateFinder,
@@ -14,6 +20,7 @@ from metalCoord.analysis.cod import (
     CovalentCandidateFinder,
 )
 from metalCoord.analysis.stats import (
+    create_grouped_ligand_stats,
     OnlyDistanceStatsFinder,
     WeekCorrespondenceStatsFinder,
     StrictCorrespondenceStatsFinder,
@@ -27,7 +34,7 @@ from metalCoord.analysis.structures import (
     Ligand,
     MetalBondRegistry,
 )
-from metalCoord.cif.utils import get_bonds, get_metal_metal_bonds
+from metalCoord.cif.utils import get_bonds, get_metal_metal_bonds, get_nonmetal_bonds
 from metalCoord.load.rcsb import load_pdb
 from metalCoord.logging import Logger
 from metalCoord.config import Config
@@ -198,6 +205,49 @@ strategies = [
 ]
 
 
+def _classify_site(classificator: Classificator, structure, clazz: str = None) -> list:
+    """All class candidates for one site (or grouped view); may raise ValueError."""
+    return list(
+        tqdm(
+            classificator.classify(structure, class_name=clazz),
+            desc="Coordination",
+            position=1,
+            leave=False,
+            disable=not Logger().progress_bars,
+        )
+    )
+
+
+def _classify_grouped(
+    classificator: Classificator, structure: Ligand, clazz: str, graph_cache: dict
+) -> list:
+    """
+    Grouped candidates for a site: its grouped view classified and each result
+    marked as grouped. Empty when the site has no group, or when a forced class
+    does not fit the grouped view's coordination.
+    """
+    grouped = create_grouped_view(structure, graph_cache=graph_cache)
+    if grouped is None:
+        return []
+    try:
+        grouped_results = _classify_site(classificator, grouped, clazz)
+    except ValueError:
+        return []
+    if grouped_results:
+        Logger().info(f"Class found via centroid grouping for {structure}")
+    return [
+        mark_grouped_candidate(class_result, grouped)
+        for class_result in grouped_results
+    ]
+
+
+def _candidate_origin(class_result, cleaned: bool) -> str:
+    """Cascade branch that produced a candidate, for the debug trace."""
+    if cleaned:
+        return "cleaned+grouped" if is_grouped_candidate(class_result) else "cleaned"
+    return "grouped" if is_grouped_candidate(class_result) else "direct"
+
+
 def find_classes_from_structures(
     structures: list[Ligand], bonds: dict, clazz: str = None
 ):
@@ -223,32 +273,45 @@ def find_classes_from_structures(
     classificator = Classificator()
 
     classes = {}
+    cleaned_sites = set()
+    graph_cache = {}
     for structure in tqdm(
         structures, desc="Structures", position=0, disable=not Logger().progress_bars
     ):
-        structure_classes = []
+        # D: direct classification. A forced-class ValueError is deferred until
+        # every other branch has failed, so the clean branch can still rescue it.
+        direct_error = None
+        try:
+            structure_classes = _classify_site(classificator, structure, clazz)
+        except ValueError as exc:
+            structure_classes = []
+            direct_error = exc
 
-        for class_result in tqdm(
-            classificator.classify(structure, class_name=clazz),
-            desc="Coordination",
-            position=1,
-            leave=False,
-            disable=not Logger().progress_bars,
-        ):
-            structure_classes.append(class_result)
+        # G: the grouped view is classified whatever D found.
+        structure_classes += _classify_grouped(
+            classificator, structure, clazz, graph_cache
+        )
 
         if not structure_classes:
             new_structure = structure.clean_the_farthest(len(bonds))
-            for class_result in tqdm(
-                classificator.classify(new_structure, class_name=clazz),
-                desc="Coordination",
-                position=1,
-                leave=False,
-                disable=not Logger().progress_bars,
-            ):
-                structure_classes.append(class_result)
-            if structure_classes:
-                structure = new_structure
+            # an unchanged site would only repeat D and G
+            if new_structure.coordination() < structure.coordination():
+                # C, then G' whatever C found
+                try:
+                    structure_classes = _classify_site(
+                        classificator, new_structure, clazz
+                    )
+                except ValueError:
+                    structure_classes = []
+                structure_classes += _classify_grouped(
+                    classificator, new_structure, clazz, graph_cache
+                )
+                if structure_classes:
+                    structure = new_structure
+                    cleaned_sites.add(structure)
+
+        if not structure_classes and direct_error is not None:
+            raise direct_error
         classes[structure] = structure_classes
 
     for structure, structure_classes in classes.items():
@@ -268,20 +331,28 @@ def find_classes_from_structures(
         if classes[structure]:
             for class_result in classes[structure]:
                 chosen_strategy = None
-                for strategy in tqdm(
-                    strategies,
-                    desc="Strategies",
-                    position=1,
-                    leave=False,
-                    disable=not Logger().progress_bars,
-                ):
-                    ligand_stats = strategy.get_stats(
-                        structure, DB.data(), class_result
+                if is_grouped_candidate(class_result):
+                    ligand_stats = create_grouped_ligand_stats(
+                        structure, class_result
                     )
                     if ligand_stats:
                         metal_stats.add_ligand(ligand_stats)
-                        chosen_strategy = type(strategy).__name__
-                        break
+                        chosen_strategy = "GroupedFallbackStatsBuilder"
+                else:
+                    for strategy in tqdm(
+                        strategies,
+                        desc="Strategies",
+                        position=1,
+                        leave=False,
+                        disable=not Logger().progress_bars,
+                    ):
+                        ligand_stats = strategy.get_stats(
+                            structure, DB.data(), class_result
+                        )
+                        if ligand_stats:
+                            metal_stats.add_ligand(ligand_stats)
+                            chosen_strategy = type(strategy).__name__
+                            break
                 if chosen_strategy:
                     strategy_map[class_result.clazz] = chosen_strategy
         else:
@@ -295,12 +366,26 @@ def find_classes_from_structures(
         if debug_recorder:
             candidates = []
             for class_result in classes[structure]:
+                grouped_view = get_grouped_view(class_result)
+                candidate = {
+                    "class": class_result.clazz,
+                    "coordination": len(class_result.coord) - 1,
+                    "procrustes": float(class_result.proc),
+                    "origin": _candidate_origin(
+                        class_result, structure in cleaned_sites
+                    ),
+                }
+                if grouped_view is not None:
+                    candidate.update(
+                        {
+                            "grouped": True,
+                            "original_coordination": grouped_view.original_coordination,
+                            "collapsed_coordination": grouped_view.coordination(),
+                            "groups": grouped_view.debug_groups(),
+                        }
+                    )
                 candidates.append(
-                    {
-                        "class": class_result.clazz,
-                        "coordination": len(class_result.coord) - 1,
-                        "procrustes": float(class_result.proc),
-                    }
+                    candidate
                 )
 
             best = metal_stats.get_best_class() if not metal_stats.is_empty() else None
@@ -383,6 +468,9 @@ def find_classes_cif(
     """
     b = get_bonds(atoms, bonds)
     m_b = get_metal_metal_bonds(atoms, bonds)
-    ligands, metal_metal_bonds = get_ligands_from_cif(name, atoms, b, m_b)
+    nonmetal_bonds = get_nonmetal_bonds(atoms, bonds)
+    ligands, metal_metal_bonds = get_ligands_from_cif(
+        name, atoms, b, m_b, nonmetal_bonds=nonmetal_bonds
+    )
     metal_pair_stats = MetalPairStatsService().get_metal_pair_stats(metal_metal_bonds)
     return find_classes_from_structures(ligands, b, clazz=clazz), metal_pair_stats

@@ -12,7 +12,21 @@ from metalCoord.analysis.classes import ClassificationResult, idealClasses
 from metalCoord.analysis.cluster import modes
 from metalCoord.analysis.data import DB
 from metalCoord.analysis.directional import calculate_stats
-from metalCoord.analysis.models import AngleStats, Atom, DistanceStats, LigandStats
+from metalCoord.analysis.grouping import (
+    GroupedLigandView,
+    _pos_array,
+    get_grouped_view,
+)
+from metalCoord.analysis.models import (
+    MIN_DISTANCE_STD,
+    AngleStats,
+    Atom,
+    Centroid,
+    DistanceStats,
+    GroupedAngleStats,
+    GroupedDistanceStats,
+    LigandStats,
+)
 from metalCoord.config import Config
 from metalCoord.correspondense.procrustes import fit
 from metalCoord.logging import Logger
@@ -355,7 +369,13 @@ def create_descriptor(
     inv_index = class_result.lexicographic_order(
         atom_names_with_symmetries, element_names
     )
-    atoms = np.array(element_names)
+    # a grouped site renders each collapsed vertex as the bare token Q; ordering
+    # stays element-based (element_names), only the displayed token changes
+    if isinstance(structure, GroupedLigandView):
+        display_tokens = structure.descriptor_tokens()
+    else:
+        display_tokens = element_names
+    atoms = np.array(display_tokens)
     class_code = idealClasses.get_class_code(class_result.clazz)
     ordered_elements = atoms[inv_index].tolist()
     descriptor = f"@{class_code}" + "{" + f"{','.join(ordered_elements)}" + "}"
@@ -385,6 +405,286 @@ def create_descriptor(
         )
 
     return descriptor
+
+
+def _create_covalent_distance_stats(
+    structure: metalCoord.analysis.structures.Ligand,
+    ligand: metalCoord.analysis.structures.IAtom,
+    description: str = "",
+) -> DistanceStats:
+    return DistanceStats(
+        Atom(ligand),
+        np.array(
+            [
+                gemmi.Element(ligand.atom.element.name).covalent_r
+                + gemmi.Element(structure.metal.atom.element.name).covalent_r
+            ]
+        ),
+        np.array([0.2]),
+        description=description,
+    )
+
+
+def _create_fallback_distance_stats(
+    structure: metalCoord.analysis.structures.Ligand,
+    ligand: metalCoord.analysis.structures.IAtom,
+) -> DistanceStats:
+    dist, std, count = DB.get_distance_stats(
+        structure.metal.atom.element.name, ligand.atom.element.name
+    )
+    if count > 0:
+        return DistanceStats(Atom(ligand), np.array([dist]), np.array([std]))
+    return _create_covalent_distance_stats(structure, ligand, "Covalent distance")
+
+
+def _ideal_distance_raw(metal_elem: str, ligand_elem: str) -> tuple:
+    """
+    Raw (unrounded) ideal metal-ligand distance and its std for the generalised
+    centroid geometry. Reuses the DB / covalent-radius fallback logic of
+    ``_create_fallback_distance_stats`` but returns floats (not a rounded
+    ``DistanceStats``); a non-finite DB std is floored to ``MIN_DISTANCE_STD``.
+    """
+    dist, std, count = DB.get_distance_stats(metal_elem, ligand_elem)
+    if count > 0:
+        std = float(std) if np.isfinite(std) and std > 0 else MIN_DISTANCE_STD
+        return float(dist), std
+    covalent = (
+        gemmi.Element(ligand_elem).covalent_r
+        + gemmi.Element(metal_elem).covalent_r
+    )
+    return float(covalent), 0.2
+
+
+# Upper bound on the propagated centroid-distance std: as d0 -> 0 the
+# sensitivity d_i/(n*d0) diverges, so cap the std at an effectively-loose value
+# rather than emitting a nonsensically large (or exploding) uncertainty.
+_MAX_CENTROID_STD = 1.0
+
+
+def _centroid_distance(d, sigma, c):
+    """
+    Generalised (Apollonius) metal-to-centroid distance for a group.
+
+    Args:
+        d: ideal metal-member distances (raw), length n.
+        sigma: their standard deviations (raw), length n.
+        c: symmetric (n, n) matrix of observed inter-member distances.
+
+    Returns:
+        tuple (d0, sigma0, R_raw) of raw floats, or (None, None, None) when any
+        input is non-finite. The radicand is clamped to 0 when negative while
+        R_raw carries the raw (possibly negative) value; sigma0 is set to
+        MIN_DISTANCE_STD directly when d0 == 0 (no divide-by-zero).
+    """
+    d = np.asarray(d, dtype=float)
+    sigma = np.asarray(sigma, dtype=float)
+    c = np.asarray(c, dtype=float)
+    n = len(d)
+
+    upper = np.triu_indices(n, k=1)
+    c_vals = c[upper]
+    if not (
+        np.all(np.isfinite(d))
+        and np.all(np.isfinite(sigma))
+        and np.all(np.isfinite(c_vals))
+    ):
+        return None, None, None
+
+    r_raw = float(np.sum(d ** 2) / n - np.sum(c_vals ** 2) / (n ** 2))
+    radicand = r_raw if r_raw > 0 else 0.0
+    d0 = float(np.sqrt(radicand))
+
+    if d0 <= 1e-9:
+        sigma0 = MIN_DISTANCE_STD
+    else:
+        sigma0 = float(np.sqrt(np.sum((d / (n * d0)) ** 2 * sigma ** 2)))
+        sigma0 = min(max(sigma0, MIN_DISTANCE_STD), _MAX_CENTROID_STD)
+    return d0, sigma0, r_raw
+
+
+def _grouped_centroid_distance(structure, members):
+    """
+    Metal-to-centroid distance and its uncertainty for a collapsed group.
+    Returns (d0, sigma0) as raw floats, or (None, None) when the restraint must
+    be skipped (non-finite inputs). Logs a warning when the ideal and observed
+    geometries are materially inconsistent (radicand well below zero).
+    """
+    metal_elem = structure.metal.atom.element.name
+    n = len(members)
+
+    d = np.empty(n)
+    sigma = np.empty(n)
+    for i, member in enumerate(members):
+        d[i], sigma[i] = _ideal_distance_raw(metal_elem, member.atom.element.name)
+
+    c = np.zeros((n, n))
+    for i in range(n):
+        for j in range(i + 1, n):
+            c[i, j] = c[j, i] = euclidean(
+                _pos_array(members[i]), _pos_array(members[j])
+            )
+
+    d0, sigma0, r_raw = _centroid_distance(d, sigma, c)
+    names = [member.atom.name for member in members]
+    if d0 is None:
+        Logger().warning(
+            f"Grouped centroid distance skipped for metal {metal_elem} "
+            f"group {names}: non-finite ideal distance or coordinate."
+        )
+        return None, None
+    if r_raw < -1e-6:
+        Logger().warning(
+            f"Grouped centroid distance: inconsistent geometry for metal "
+            f"{metal_elem} group {names} (radicand R={r_raw:.6f}); "
+            f"centroid clamped to the metal (d0=0)."
+        )
+    return d0, sigma0
+
+
+def _make_centroid(view_atom, members):
+    """Build a serialisable centroid pseudo-atom from a collapsed vertex."""
+    return Centroid(view_atom.name, [Atom(member) for member in members])
+
+
+def _endpoint(view_atom, members):
+    """Restraint endpoint for a vertex: Centroid if a group, else a real Atom."""
+    if len(members) > 1:
+        return _make_centroid(view_atom, members)
+    return Atom(members[0])
+
+
+def _add_grouped_restraints(structure, grouped_view, class_result, clazz_stats):
+    """
+    Emit the generalised (centroid) restraints for a grouped site:
+
+    * one ``GroupedDistanceStats`` per true group (>= 2 members);
+    * one ``GroupedAngleStats`` per vertex pair with at least one group
+      (endpoints are polymorphic: Atom for singletons, Centroid for groups);
+    * a standard ``AngleStats`` for a singleton-singleton pair.
+    """
+    ideal_coord = class_result.coord[class_result.index]
+    base_ligands = set(structure.ligands)
+    view_atoms = list(grouped_view.all_ligands)
+    coordination = grouped_view.coordination()
+
+    # `order` presents the collapsed vertices (a Q-centroid with members for a
+    # group, a real atom for a singleton) in the SAME lexicographic order the
+    # descriptor uses, so order and descriptor line up vertex-for-vertex.
+    vertices = [
+        _endpoint(view_atom, grouped_view.group_members(k))
+        for k, view_atom in enumerate(view_atoms)
+    ]
+    order_index = class_result.lexicographic_order(
+        grouped_view.atom_names_with_symmetries(), grouped_view.element_names()
+    )
+    clazz_stats.set_order([vertices[idx - 1] for idx in order_index[1:]])
+
+    # metal -> centroid distances (true groups only; singletons live in `base`)
+    skipped_groups = set()
+    for k, view_atom in enumerate(view_atoms):
+        members = grouped_view.group_members(k)
+        if len(members) < 2:
+            continue
+        d0, sigma0 = _grouped_centroid_distance(structure, members)
+        if d0 is None:
+            skipped_groups.add(k)
+            continue
+        clazz_stats.add_grouped_bond(
+            GroupedDistanceStats(_make_centroid(view_atom, members), d0, sigma0)
+        )
+
+    # centroid-M-centroid angles (any pair touching a group -> grouped)
+    for i in range(1, coordination):
+        for j in range(i + 1, coordination + 1):
+            members_i = grouped_view.group_members(i - 1)
+            members_j = grouped_view.group_members(j - 1)
+            is_group_i = len(members_i) > 1
+            is_group_j = len(members_j) > 1
+
+            # a group whose centroid distance was skipped must not leave a
+            # dangling angle referencing an undefined centroid
+            if (is_group_i and (i - 1) in skipped_groups) or (
+                is_group_j and (j - 1) in skipped_groups
+            ):
+                continue
+
+            ideal_angle = angle(ideal_coord[0], ideal_coord[i], ideal_coord[j])
+            if is_group_i or is_group_j:
+                clazz_stats.add_grouped_angle(
+                    GroupedAngleStats(
+                        _endpoint(view_atoms[i - 1], members_i),
+                        _endpoint(view_atoms[j - 1], members_j),
+                        ideal_angle,
+                        5.000,
+                    )
+                )
+            else:
+                atom_i = members_i[0]
+                atom_j = members_j[0]
+                clazz_stats.add_angle(
+                    AngleStats(
+                        Atom(atom_i),
+                        Atom(atom_j),
+                        ideal_angle,
+                        5.000,
+                        is_ligand=atom_i in base_ligands
+                        and atom_j in base_ligands,
+                    )
+                )
+
+
+def create_grouped_ligand_stats(
+    structure: metalCoord.analysis.structures.Ligand,
+    class_result: ClassificationResult,
+) -> LigandStats:
+    grouped_view = get_grouped_view(class_result)
+    if grouped_view is None:
+        return None
+
+    clazz_stats = LigandStats(
+        class_result.clazz,
+        create_descriptor(class_result, grouped_view),
+        np.array([]),
+        class_result.proc,
+        grouped_view.coordination(),
+        -1,
+        f"Grouped fallback ({grouped_view.collapsed_group_count} groups collapsed)",
+    )
+
+    # Atoms collapsed into a multi-atom group have no per-atom distance
+    # statistics -- only the group (its centroid) does. Such a member must not be
+    # emitted as an individual metal bond to base/pdb (it would become a spurious
+    # `exte dist` restraint / PDB LINK), nor as an individual angle endpoint
+    # (already handled: _add_grouped_restraints routes any group-touching pair to
+    # grouped_angles as a centroid endpoint). Only singleton vertices carry a
+    # per-atom base/pdb bond; every collapsed group is represented solely by its
+    # centroid in grouped_base / grouped_angles.
+    collapsed_member_ids = {
+        id(atom)
+        for group in grouped_view.groups
+        if len(group) > 1
+        for atom in group
+    }
+    # Bridge ("added") atoms pulled in while forming a group are not donors and
+    # must never surface as a per-atom bond either; exclude them defensively.
+    for view_index in range(len(grouped_view.groups)):
+        for atom in grouped_view.group_added_members(view_index):
+            collapsed_member_ids.add(id(atom))
+
+    # Per-atom ideal d_i fallback lengths for `_chem_comp_bond` connectivity
+    # (singletons only; collapsed-group members live in grouped_base).
+    for ligand in structure.ligands:
+        if id(ligand) not in collapsed_member_ids:
+            clazz_stats.add_bond(_create_fallback_distance_stats(structure, ligand))
+
+    for ligand in structure.extra_ligands:
+        if id(ligand) not in collapsed_member_ids:
+            clazz_stats.add_pdb_bond(_create_fallback_distance_stats(structure, ligand))
+
+    # Generalised (centroid) geometry -> grouped_base / grouped_angles (JSON).
+    _add_grouped_restraints(structure, grouped_view, class_result, clazz_stats)
+
+    return clazz_stats
 
 
 class StrictCorrespondenceStatsFinder(FileStatsFinder):
