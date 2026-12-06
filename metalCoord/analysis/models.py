@@ -2,6 +2,7 @@ import numpy as np
 
 import metalCoord.analysis.structures
 from metalCoord.analysis.classes import idealClasses
+from metalCoord.analysis.conformers import site_rank
 from metalCoord.analysis.data import DB
 
 MIN_ANGLE_STD = 3.0
@@ -990,6 +991,8 @@ class MetalStats:
         self._icode: str = structure.residue.seqid.icode.strip().replace("\x00", "")
         self._altloc: str = structure.metal.atom.altloc.strip().replace("\x00", "")
         self._pos: np.ndarray = structure.metal.pos
+        self._conformer_weight: float = float(structure.metal.atom.occ)
+        self._conformers: tuple = ()
         self._ligands: list = []
 
     @property
@@ -1083,6 +1086,36 @@ class MetalStats:
             str: The alternative location identifier.
         """
         return self._altloc
+
+    @property
+    def conformers(self) -> tuple:
+        """
+        Get the altloc letters the site was built for.
+
+        Returns:
+            tuple: The altloc letters; empty when the site is not split.
+        """
+        return self._conformers
+
+    @property
+    def conformer_weight(self) -> float:
+        """
+        Get the weight used to choose between sites of one metal position.
+
+        Returns:
+            float: The conformer weight.
+        """
+        return self._conformer_weight
+
+    @property
+    def site_key(self) -> tuple:
+        """
+        Get the key that identifies the site within its monomer.
+
+        Returns:
+            tuple: The metal name and the altloc.
+        """
+        return (self._metal, self._altloc)
 
     @property
     def insertion_code(self) -> str:
@@ -1335,6 +1368,12 @@ class MetalStats:
         return metal
 
 
+def _normalize_icode(icode: str) -> str:
+    """Map the blank insertion code spellings ("", ".", "\\x00", " ") to ""."""
+    icode = (icode or "").replace("\x00", "").strip()
+    return "" if icode == "." else icode
+
+
 class MonomerStats:
     """
     Represents the statistics of a monomer in a metal coordination analysis.
@@ -1343,7 +1382,8 @@ class MonomerStats:
         _chain (str): The chain identifier of the monomer.
         _residue (str): The residue identifier of the monomer.
         _sequence (str): The sequence of the monomer.
-        _metals (dict): A dictionary containing the metals associated with the monomer.
+        _icode (str): The insertion code of the monomer.
+        _metals (dict): The metal sites of the monomer, keyed by site key.
 
     Methods:
         code(): Returns a tuple containing the chain, residue, and sequence of the monomer.
@@ -1351,8 +1391,8 @@ class MonomerStats:
         residue(): Returns the residue identifier of the monomer.
         sequence(): Returns the sequence of the monomer.
         metals(): Returns a generator that yields the metals associated with the monomer.
-        metal_names(): Returns a list of the names of the metals associated with the monomer.
-        get_metal(metal_name): Returns the metal with the specified name, or None if not found.
+        metal_names(): Returns a list of the distinct names of the metals associated with the monomer.
+        get_metal(metal_name): Returns the best site of the metal with the specified name, or None if not found.
         is_in(atom): Checks if the monomer is associated with the specified atom.
         add_metal(metal): Adds a metal to the monomer if it is associated with the monomer.
         contains(metal_name): Checks if the monomer contains a metal with the specified name.
@@ -1364,11 +1404,12 @@ class MonomerStats:
         is_empty(): Checks if the monomer has no associated metals.
     """
 
-    def __init__(self, chain: str, residue: str, sequence: str) -> None:
+    def __init__(self, chain: str, residue: str, sequence: str, icode: str = "") -> None:
         self._chain: str = chain
         self._residue: str = residue
         self._sequence: str = sequence
-        self._metals: dict[str, MetalStats] = dict()
+        self._icode: str = _normalize_icode(icode)
+        self._metals: dict[tuple, MetalStats] = dict()
 
     @property
     def code(self) -> tuple[str, str, str]:
@@ -1425,16 +1466,20 @@ class MonomerStats:
 
     def metal_names(self) -> list[str]:
         """
-        Get a list of the names of the metals associated with the monomer.
+        Get a list of the distinct names of the metals associated with the monomer.
 
         Returns:
-            list: A list of the names of the metals associated with the monomer.
+            list: The metal names, in first-seen order.
         """
-        return list(self._metals.keys())
+        return list(dict.fromkeys(metal.metal for metal in self._metals.values()))
 
     def get_metal(self, metal_name: str) -> MetalStats:
         """
         Get the metal with the specified name.
+
+        When several sites share the name (e.g. altloc copies of the metal),
+        the site with the highest conformer weight is returned; ties go to the
+        higher mean occupancy, then the lower mean B-factor.
 
         Args:
             metal_name (str): The name of the metal.
@@ -1442,7 +1487,15 @@ class MonomerStats:
         Returns:
             Metal: The metal with the specified name, or None if not found.
         """
-        return self._metals.get(metal_name, None)
+        sites = [metal for metal in self._metals.values() if metal.metal == metal_name]
+        if not sites:
+            return None
+        return min(
+            sites,
+            key=lambda metal: site_rank(
+                metal.conformer_weight, metal.mean_occ, metal.mean_b, metal.conformers
+            ),
+        )
 
     def is_in(self, atom: object) -> bool:
         """
@@ -1458,6 +1511,7 @@ class MonomerStats:
             self._chain == atom.chain
             and self._residue == atom.residue
             and self._sequence == atom.sequence
+            and self._icode == _normalize_icode(atom.insertion_code)
         )
 
     def add_metal(self, metal: MetalStats) -> None:
@@ -1468,7 +1522,7 @@ class MonomerStats:
             metal (Metal): The metal to add.
         """
         if self.is_in(metal):
-            self._metals.setdefault(metal.metal, metal)
+            self._metals.setdefault(metal.site_key, metal)
 
     def contains(self, metal_name: str) -> bool:
         """
@@ -1480,7 +1534,7 @@ class MonomerStats:
         Returns:
             bool: True if the monomer contains a metal with the specified name, False otherwise.
         """
-        return metal_name in self._metals
+        return self.get_metal(metal_name) is not None
 
     def get_best_class(self, metal_name: str) -> str:
         """
@@ -1492,8 +1546,9 @@ class MonomerStats:
         Returns:
             str: The best class of the metal with the specified name, or None if not found.
         """
-        if metal_name in self._metals:
-            return self._metals[metal_name].get_best_class()
+        metal = self.get_metal(metal_name)
+        if metal is not None:
+            return metal.get_best_class()
         return None
 
     def get_ligand_bond(self, metal_name: str, ligand_name: str) -> DistanceStats:
@@ -1507,8 +1562,9 @@ class MonomerStats:
         Returns:
             float: The bond length between the metal and the specified ligand, or None if not found.
         """
-        if metal_name in self._metals:
-            return self._metals[metal_name].get_ligand_bond(ligand_name)
+        metal = self.get_metal(metal_name)
+        if metal is not None:
+            return metal.get_ligand_bond(ligand_name)
         return None
 
     def get_ligand_angle(
@@ -1525,8 +1581,9 @@ class MonomerStats:
         Returns:
             float: The angle between the metal and the specified ligands, or None if not found.
         """
-        if metal_name in self._metals:
-            return self._metals[metal_name].get_ligand_angle(ligand1_name, ligand2_name)
+        metal = self.get_metal(metal_name)
+        if metal is not None:
+            return metal.get_ligand_angle(ligand1_name, ligand2_name)
         return None
 
     def get_angle(
@@ -1543,8 +1600,9 @@ class MonomerStats:
         Returns:
             float: The angle between the specified ligands in the metal coordination, or None if not found.
         """
-        if metal_name in self._metals:
-            return self._metals[metal_name].get_angle(ligand1_code, ligand2_code)
+        metal = self.get_metal(metal_name)
+        if metal is not None:
+            return metal.get_angle(ligand1_code, ligand2_code)
         return None
 
     def len(self) -> int:
@@ -1590,7 +1648,7 @@ class PdbStats:
     """
 
     def __init__(self) -> None:
-        self._monomers: dict[str, MonomerStats] = dict()
+        self._monomers: dict[tuple, MonomerStats] = dict()
 
     def add_metal(self, metal: MetalStats) -> None:
         """
@@ -1604,8 +1662,10 @@ class PdbStats:
         """
         if not metal.is_empty():
             self._monomers.setdefault(
-                metal.chain + metal.residue + str(metal.sequence),
-                MonomerStats(metal.chain, metal.residue, metal.sequence),
+                (metal.chain, metal.residue, metal.sequence, metal.insertion_code),
+                MonomerStats(
+                    metal.chain, metal.residue, metal.sequence, metal.insertion_code
+                ),
             ).add_metal(metal)
 
     def monomers(self) -> iter:

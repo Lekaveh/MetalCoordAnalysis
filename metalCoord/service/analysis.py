@@ -1,4 +1,3 @@
-from collections import defaultdict
 import re
 import json
 import os
@@ -661,12 +660,6 @@ def update_bonds(bonds: Dict[str, Any], atoms: Dict[str, Any], pdb_stats: PdbSta
         bonds[VALUE_DIST_ESD] = [None for _ in range(len(bonds[ATOM_ID_1]))]
         bonds[VALUE_DIST_NUCLEUS] = [None for _ in range(len(bonds[ATOM_ID_1]))]
         bonds[VALUE_DIST_NUCLEUS_ESD] = [None for _ in range(len(bonds[ATOM_ID_1]))]
-
-    metal_groups_by_locant = defaultdict(list)
-    for metal_stats in pdb_stats.metals:
-        metal_groups_by_locant[metal_stats.locant].append(metal_stats)
-    metal_groups_by_locant = dict(metal_groups_by_locant)
-    
 
     for i, _atoms in enumerate(zip(bonds[ATOM_ID_1], bonds[ATOM_ID_2])):
         metal_name, ligand_name = _atoms
