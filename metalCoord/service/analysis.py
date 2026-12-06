@@ -10,6 +10,7 @@ import networkx as nx
 import metalCoord
 from metalCoord.analysis.classify import find_classes_pdb, find_classes_cif, read_structure
 
+from metalCoord.analysis.conformers import site_key
 from metalCoord.analysis.metal import MetalPairStatsService
 from metalCoord.analysis.models import PdbStats
 from metalCoord.config import Config
@@ -63,23 +64,11 @@ def _load_mons():
     return _MONS
 
 
-def _site_key_from_metal_dict(site: Dict[str, Any]) -> tuple:
-    return (
-        site.get("chain"),
-        site.get("residue"),
-        site.get("sequence"),
-        site.get("icode"),
-        site.get("altloc"),
-        site.get("metal"),
-        site.get("metalElement"),
-    )
-
-
 def _chosen_class_map(pdb_stats: PdbStats) -> dict:
     mapping = {}
     for metal in pdb_stats.metals:
         best = metal.get_best_class()
-        mapping[_site_key_from_metal_dict(metal.to_metal_dict())] = best.clazz if best else None
+        mapping[site_key(metal.to_metal_dict())] = best.clazz if best else None
     return mapping
 
 

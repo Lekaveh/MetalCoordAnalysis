@@ -372,6 +372,20 @@ class Ligand:
         self._ligands = []
         self._extra_ligands = []
         self._nonmetal_bonds = {}
+        self._conformers = ()
+        self._conformer_weight = float(metal.atom.occ)
+        self._conformer_flags = ()
+
+    def copy_conformer_fields(self, other: "Ligand") -> None:
+        """
+        Copy the conformer fields of another site to this one.
+
+        Args:
+            other (Ligand): The site to copy the fields from.
+        """
+        self._conformers = other.conformers
+        self._conformer_weight = other.conformer_weight
+        self._conformer_flags = other.conformer_flags
 
     def clean_the_farthest(self, free: bool = False, n: int = 1) -> "Ligand":
         """
@@ -398,6 +412,7 @@ class Ligand:
         ]
         cleaned_ligand = Ligand(self._metal)
         cleaned_ligand.nonmetal_bonds = self._nonmetal_bonds
+        cleaned_ligand.copy_conformer_fields(self)
 
         for l in self._ligands:
             if free:
@@ -580,6 +595,39 @@ class Ligand:
     @nonmetal_bonds.setter
     def nonmetal_bonds(self, bonds: dict):
         self._nonmetal_bonds = bonds or {}
+
+    @property
+    def conformers(self) -> tuple:
+        """
+        Altloc letters the site was built for; empty when the site is not split.
+        """
+        return self._conformers
+
+    @conformers.setter
+    def conformers(self, letters) -> None:
+        self._conformers = tuple(sorted(letters or ()))
+
+    @property
+    def conformer_weight(self) -> float:
+        """
+        Weight used to choose between sites of one metal position.
+        """
+        return self._conformer_weight
+
+    @conformer_weight.setter
+    def conformer_weight(self, weight: float) -> None:
+        self._conformer_weight = float(weight)
+
+    @property
+    def conformer_flags(self) -> tuple:
+        """
+        Flags attached to the site, e.g. ``("inconsistent-letters",)``.
+        """
+        return self._conformer_flags
+
+    @conformer_flags.setter
+    def conformer_flags(self, flags) -> None:
+        self._conformer_flags = tuple(flags or ())
 
     def elements(self):
         """
@@ -1248,6 +1296,9 @@ def get_ligands(
                     metal_bonds = set(bonds.get(metal_name, []))
                     metal = Atom(atom, residue, chain, None, st)
                     ligand_obj = Ligand(metal)
+                    metal_altloc = altloc_code(metal)
+                    if metal_altloc:
+                        ligand_obj.conformers = (metal_altloc,)
 
                     marks = ns.find_neighbors(atom, min_dist=0.1, max_dist=max_dist)
 

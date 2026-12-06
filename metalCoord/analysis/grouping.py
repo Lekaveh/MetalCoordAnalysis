@@ -247,6 +247,18 @@ class GroupedLigandView:
         return self._structure.chain
 
     @property
+    def conformers(self) -> tuple:
+        return self._structure.conformers
+
+    @property
+    def conformer_weight(self) -> float:
+        return self._structure.conformer_weight
+
+    @property
+    def conformer_flags(self) -> tuple:
+        return self._structure.conformer_flags
+
+    @property
     def groups(self) -> list[list[IAtom]]:
         return self._groups
 

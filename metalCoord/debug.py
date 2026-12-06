@@ -4,18 +4,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 import metalCoord
-
-
-def _site_key(site: Dict[str, Any]) -> Tuple[Any, ...]:
-    return (
-        site.get("chain"),
-        site.get("residue"),
-        site.get("sequence"),
-        site.get("icode"),
-        site.get("altloc"),
-        site.get("metal"),
-        site.get("metalElement"),
-    )
+from metalCoord.analysis.conformers import site_key
 
 
 def _normalize_value(value: Any) -> Any:
@@ -143,7 +132,7 @@ class DebugRecorder:
     ) -> None:
         grouped: dict[Tuple[Any, ...], dict[str, dict[str, Any]]] = {}
         for record in self._descriptor_candidates:
-            key = _site_key(record.get("metal_site", {}))
+            key = site_key(record.get("metal_site", {}))
             clazz = record.get("class")
             if not key or not clazz:
                 continue

@@ -991,8 +991,13 @@ class MetalStats:
         self._icode: str = structure.residue.seqid.icode.strip().replace("\x00", "")
         self._altloc: str = structure.metal.atom.altloc.strip().replace("\x00", "")
         self._pos: np.ndarray = structure.metal.pos
-        self._conformer_weight: float = float(structure.metal.atom.occ)
-        self._conformers: tuple = ()
+        self._conformers: tuple = tuple(getattr(structure, "conformers", ()) or ())
+        self._conformer_weight: float = float(
+            getattr(structure, "conformer_weight", structure.metal.atom.occ)
+        )
+        self._conformer_flags: tuple = tuple(
+            getattr(structure, "conformer_flags", ()) or ()
+        )
         self._ligands: list = []
 
     @property
@@ -1108,14 +1113,24 @@ class MetalStats:
         return self._conformer_weight
 
     @property
+    def conformer_flags(self) -> tuple:
+        """
+        Get the flags attached to the conformer site.
+
+        Returns:
+            tuple: The flags, e.g. ``("inconsistent-letters",)``; empty when none.
+        """
+        return self._conformer_flags
+
+    @property
     def site_key(self) -> tuple:
         """
         Get the key that identifies the site within its monomer.
 
         Returns:
-            tuple: The metal name and the altloc.
+            tuple: The metal name, the altloc and the conformer letters.
         """
-        return (self._metal, self._altloc)
+        return (self._metal, self._altloc, self._conformers)
 
     @property
     def insertion_code(self) -> str:
@@ -1347,6 +1362,9 @@ class MetalStats:
             "sequence": self.sequence,
             "icode": self.insertion_code,
             "altloc": self.altloc,
+            "conformers": list(self.conformers),
+            "conformer_weight": round(self.conformer_weight, 3),
+            "conformer_flags": list(self.conformer_flags),
         }
 
     def to_dict(self, include_raw: bool = False) -> dict:

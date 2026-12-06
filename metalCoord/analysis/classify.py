@@ -159,6 +159,9 @@ def _metal_site(structure: Ligand) -> dict:
         "sequence": structure.residue.seqid.num,
         "icode": icode if icode else ".",
         "altloc": structure.metal.atom.altloc.strip().replace("\x00", ""),
+        "conformers": list(structure.conformers),
+        "conformer_weight": round(structure.conformer_weight, 3),
+        "conformer_flags": list(structure.conformer_flags),
         "symmetry": structure.metal.symmetry,
     }
 

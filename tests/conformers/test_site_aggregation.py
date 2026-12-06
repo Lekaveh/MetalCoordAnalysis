@@ -8,11 +8,10 @@ import pytest
 from metalCoord.analysis.classify import find_classes_pdb
 from metalCoord.analysis.conformers import site_rank
 from metalCoord.config import Config
-
-# Tetrahedral directions scaled to a 2.05 A Mg-O distance.
-TETRAHEDRON = 2.05 / np.sqrt(3) * np.array(
-    [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]]
-)
+from synthetic_models import atom as _atom
+from synthetic_models import residue as _residue
+from synthetic_models import two_altloc_model as _p2_model
+from synthetic_models import write_model as _write_model
 
 
 @pytest.fixture(autouse=True)
@@ -22,66 +21,6 @@ def default_distance_threshold():
     config.distance_threshold = 0.2
     yield
     config.distance_threshold = saved
-
-
-def _atom(name, element, xyz, altloc="", occ=1.0):
-    atom = gemmi.Atom()
-    atom.name = name
-    atom.element = gemmi.Element(element)
-    atom.pos = gemmi.Position(*xyz)
-    atom.occ = occ
-    atom.b_iso = 10
-    atom.altloc = altloc if altloc else "\x00"
-    return atom
-
-
-def _residue(name, seqid, atoms, het=True):
-    residue = gemmi.Residue()
-    residue.name = name
-    residue.seqid = seqid if isinstance(seqid, gemmi.SeqId) else gemmi.SeqId(seqid)
-    residue.het_flag = "H" if het else "A"
-    for atom in atoms:
-        residue.add_atom(atom)
-    return residue
-
-
-def _waters(chain, center, first_seq):
-    for i, offset in enumerate(TETRAHEDRON):
-        xyz = np.asarray(center) + offset
-        chain.add_residue(_residue("HOH", str(first_seq + i), [_atom("O", "O", xyz)]))
-
-
-def _write_model(tmp_path, metal_residues, water_centers):
-    st = gemmi.Structure()
-    st.name = "TEST"
-    st.cell = gemmi.UnitCell(60, 60, 60, 90, 90, 90)
-    st.spacegroup_hm = "P 1"
-    model = gemmi.Model("1")
-    chain = gemmi.Chain("A")
-    for residue in metal_residues:
-        chain.add_residue(residue)
-    for i, center in enumerate(water_centers):
-        _waters(chain, center, 1000 + 10 * i)
-    model.add_chain(chain)
-    st.add_model(model)
-    st.setup_entities()
-    path = tmp_path / "model.cif"
-    st.make_mmcif_document().write_file(str(path))
-    return str(path)
-
-
-def _p2_model(tmp_path):
-    """MG A (occupancy 0.6) and MG B (0.4), 0.3 A apart, in one residue."""
-    center = np.array([30.0, 30.0, 30.0])
-    magnesium = _residue(
-        "MG",
-        "401",
-        [
-            _atom("MG", "Mg", center + [-0.15, 0, 0], altloc="A", occ=0.6),
-            _atom("MG", "Mg", center + [0.15, 0, 0], altloc="B", occ=0.4),
-        ],
-    )
-    return _write_model(tmp_path, [magnesium], [center])
 
 
 def test_altloc_copies_of_one_metal_give_two_json_sites(tmp_path):
@@ -108,8 +47,8 @@ def test_name_based_helpers_return_the_heavier_conformer(tmp_path):
     best = monomer.get_metal("MG")
     assert best.altloc == "A"
     assert best.conformer_weight == pytest.approx(0.6)
-    assert best.conformers == ()
-    assert best.site_key == ("MG", "A")
+    assert best.conformers == ("A",)
+    assert best.site_key == ("MG", "A", ("A",))
     assert monomer.contains("MG")
     assert not monomer.contains("CU")
     assert monomer.get_metal("CU") is None

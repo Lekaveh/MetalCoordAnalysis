@@ -4,6 +4,34 @@ This module imports nothing from ``metalCoord.analysis``, so every analysis
 module can use it without creating an import cycle.
 """
 
+SITE_KEY_FIELDS = (
+    "chain",
+    "residue",
+    "sequence",
+    "icode",
+    "altloc",
+    "metal",
+    "metalElement",
+)
+
+
+def site_key(site: dict) -> tuple:
+    """
+    Build the hashable key that identifies a metal site dictionary.
+
+    The site fields are those written by ``MetalStats.to_metal_dict()``. The
+    ``conformers`` list becomes a tuple, so the key can be used in a dict.
+
+    Args:
+        site (dict): The metal site dictionary.
+
+    Returns:
+        tuple: The site key.
+    """
+    return tuple(site.get(k) for k in SITE_KEY_FIELDS) + (
+        tuple(site.get("conformers") or ()),
+    )
+
 
 def site_rank(weight, mean_occ, mean_b, conformers=()):
     """

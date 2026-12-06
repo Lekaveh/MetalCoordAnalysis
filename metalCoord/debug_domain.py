@@ -1,32 +1,13 @@
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import gemmi
 
+from metalCoord.analysis.conformers import site_key
 from metalCoord.analysis.models import MetalPairStats, MetalStats, PdbStats
 
 
-def _site_key(site: Dict[str, Any]) -> Tuple[Any, ...]:
-    return (
-        site.get("chain"),
-        site.get("residue"),
-        site.get("sequence"),
-        site.get("icode"),
-        site.get("altloc"),
-        site.get("metal"),
-        site.get("metalElement"),
-    )
-
-
 def _site_from_metal(metal: MetalStats) -> Dict[str, Any]:
-    return {
-        "metal": metal.metal,
-        "metalElement": metal.metal_element,
-        "chain": metal.chain,
-        "residue": metal.residue,
-        "sequence": metal.sequence,
-        "icode": metal.insertion_code,
-        "altloc": metal.altloc,
-    }
+    return metal.to_metal_dict()
 
 
 class DomainReportBuilder:
@@ -69,7 +50,7 @@ class DomainReportBuilder:
     def build(self) -> Dict[str, Any]:
         metals = list(self._pdb_stats.metals)
         trace_by_site = {
-            _site_key(item.get("metal_site", {})): item
+            site_key(item.get("metal_site", {})): item
             for item in self._trace.get("structures", [])
         }
 
@@ -94,7 +75,7 @@ class DomainReportBuilder:
 
         for metal in metals:
             site = _site_from_metal(metal)
-            trace_item = trace_by_site.get(_site_key(site), {})
+            trace_item = trace_by_site.get(site_key(site), {})
             ligand_environment.append(
                 {
                     "metal_site": site,
