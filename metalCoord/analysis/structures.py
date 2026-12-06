@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
-from typing import Tuple
+from dataclasses import dataclass
+from typing import Optional, Tuple
 
 
 import gemmi
@@ -1251,6 +1252,377 @@ def connected_components(neighbours: dict) -> list:
     return components
 
 
+class CifConsistencyError(ValueError):
+    """The donors found in the model do not match the metal bonds of the monomer file."""
+
+
+@dataclass(frozen=True)
+class _DonorParams:
+    """
+    The donor-search parameters of get_ligands(), built once from Config().
+
+    Attributes:
+        scale (float): Distance scale of the --simple filtering.
+        alpha (float): Outer bound of the donor shell, in units of r_m + r_i.
+        alpha1 (float): Inner bound; atoms closer than this are always donors.
+        beta1 (tuple): Bounds used by the angular pruning, from the largest down.
+        angle1 (float): Smallest allowed donor-metal-donor angle, in degrees.
+        metal_scale (float): Distance scale of metal-metal bonds.
+        simple (bool): Whether to use the --simple distance-based filtering.
+        max_coordination_number (int): The --coordination limit, or None.
+    """
+
+    scale: float
+    alpha: float
+    alpha1: float
+    beta1: tuple
+    angle1: float
+    metal_scale: float
+    simple: bool
+    max_coordination_number: Optional[int]
+
+    @classmethod
+    def from_config(cls) -> "_DonorParams":
+        """Build the parameters from the current Config()."""
+        config = Config()
+        alpha = config.distance_threshold + 1
+        beta1 = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0]
+        alpha1 = 1.1
+
+        alpha = np.floor(alpha * 10) / 10
+        if alpha1 > alpha - 0.1:
+            alpha1 = np.round(alpha - 0.2, 1)
+        beta1 = tuple(b for b in beta1 if b < alpha and b > alpha1)
+
+        return cls(
+            scale=config.scale(),
+            alpha=alpha,
+            alpha1=alpha1,
+            beta1=beta1,
+            angle1=60,
+            metal_scale=config.metal_scale(),
+            simple=config.simple,
+            max_coordination_number=config.max_coordination_number,
+        )
+
+
+def _covalent_radius(element) -> float:
+    """The covalent radius of an element given by name."""
+    return gemmi.Element(element).covalent_r
+
+
+def _bond_length(atom1: IAtom, atom2: IAtom) -> float:
+    """The sum of the covalent radii of two atoms."""
+    return _covalent_radius(atom1.atom.element.name) + _covalent_radius(
+        atom2.atom.element.name
+    )
+
+
+def _prune_by_angle(center, n0, n1, beta_c, params: _DonorParams):
+    """
+    Removes from n1 the atoms that make too small an angle at the metal with another
+    neighbour, starting with the farthest atom of the tightest pair, as long as its
+    distance coefficient is above beta_c.
+
+    Args:
+        center (IAtom): The metal atom.
+        n0 (list): Neighbours that are always kept.
+        n1 (list): Neighbours that may be removed; changed in place.
+        beta_c (float): The distance coefficient above which an atom may be removed.
+        params (_DonorParams): The donor-search parameters.
+
+    Returns:
+        The pair (n0, n1).
+    """
+    if not n1:
+        return n0, n1
+
+    while True:
+        l_n1 = len(n1)
+        angles = [
+            (angle(a1, center, a2), a1, a2)
+            for a1 in n1 + n0
+            for a2 in n1 + n0
+            if a1 != a2
+        ]
+
+        if all(a > params.angle1 for a, _, _ in angles):
+            return n0, n1
+
+        angles = list(filter(lambda x: (x[1] in n1) or (x[2] in n1), angles))
+        _, min_a1, min_a2 = min(angles, key=lambda x: x[0])
+
+        coef_i = distance(center, min_a1) / _bond_length(center, min_a1)
+        coef_j = distance(center, min_a2) / _bond_length(center, min_a2)
+        max_coef_atom = min_a1 if coef_i > coef_j else min_a2
+
+        if max_coef_atom in n1 and max(coef_i, coef_j) > beta_c:
+            n1.remove(max_coef_atom)
+
+        if len(n1) == l_n1:
+            return n0, n1
+
+        if not n1:
+            return n0, n1
+
+
+def _metal_atoms(st, ligand):
+    """Yields (chain, residue, atom) for every metal atom of the residues named ligand."""
+    for chain in st[0]:
+        for residue in chain:
+            if residue.name != ligand:
+                continue
+
+            for atom in residue:
+                if atom.element.is_metal:
+                    yield chain, residue, atom
+
+
+def _register_metal_bonds(
+    metal: IAtom, marks, st, metal_metal_bonds, registry, params: _DonorParams
+) -> None:
+    """
+    Adds to the registry the bonds between the metal and the other metals among its
+    neighbour marks: the bonds prescribed by metal_metal_bonds when given, otherwise
+    every metal within the scaled covalent distance.
+    """
+    metal_name = metal.atom.name
+    metal_marks = [
+        k for k in marks if k.image_idx == 0 and k.to_cra(st[0]).atom.element.is_metal
+    ]
+    for mark in metal_marks:
+        cra = mark.to_cra(st[0])
+        if cra.atom.name == metal_name:
+            continue
+
+        metal2 = Atom(cra.atom, cra.residue, cra.chain, None, st)
+        if metal_metal_bonds is not None:
+            if metal.is_same_locant(metal2) and metal2.atom.name in (
+                metal_metal_bonds.get(metal_name, [])
+            ):
+                registry.add_bond(MetalBond(metal, metal2))
+        elif distance(metal, metal2) <= _bond_length(metal, metal2) * params.metal_scale:
+            registry.add_bond(MetalBond(metal, metal2))
+
+
+def _site_marks(marks, atom, st, bonds) -> list:
+    """
+    The non-metal marks of a site. Symmetry-image marks are kept only without CIF bonds,
+    and an image is dropped when an asymmetric-unit copy of the same atom already
+    accounts for the metal occupancy.
+    """
+    marks1 = [
+        k for k in marks if k.image_idx == 0 and not k.to_cra(st[0]).atom.element.is_metal
+    ]
+    marks2 = [
+        k for k in marks if k.image_idx != 0 and not k.to_cra(st[0]).atom.element.is_metal
+    ]
+    if not bonds:
+        for mark2 in marks2:
+            cra2 = mark2.to_cra(st[0])
+            if cra2.atom.occ + atom.occ > 1:
+                marks1.append(mark2)
+                continue
+            for mark1 in marks1:
+                cra1 = mark1.to_cra(st[0])
+                if (
+                    cra1.atom.name == cra2.atom.name
+                    and same_residue(cra1, cra2, compare_name=False)
+                    and cra1.atom.occ + cra2.atom.occ > atom.occ
+                ):
+                    break
+            else:
+                marks1.append(mark2)
+    return marks1
+
+
+def _add_simple_donors(
+    ligand_obj: Ligand, metal: IAtom, marks, st, bonds, metal_bonds, params: _DonorParams
+) -> None:
+    """The --simple filtering: every atom within the scaled covalent distance."""
+    atom = metal.atom
+    for mark in marks:
+        cra = mark.to_cra(st[0])
+        if cra.atom.element.is_metal:
+            continue
+
+        l = Atom(cra.atom, cra.residue, cra.chain, mark, st, atom)
+        within = distance(metal, l) <= _bond_length(metal, l) * params.scale
+        if bonds:
+            if same_residue(l, metal) and l.symmetry == 0:
+                if cra.atom.name in metal_bonds:
+                    ligand_obj.add_ligand(l)
+            elif within:
+                ligand_obj.add_extra_ligand(l)
+        elif within:
+            if same_residue(l, metal):
+                ligand_obj.add_ligand(l)
+            else:
+                ligand_obj.add_extra_ligand(l)
+
+
+def _add_default_donors(
+    ligand_obj: Ligand,
+    metal: IAtom,
+    chain,
+    residue,
+    marks,
+    st,
+    bonds,
+    metal_bonds,
+    params: _DonorParams,
+) -> None:
+    """The default filtering: the donor shell, then the angular pruning."""
+    atom = metal.atom
+    k = len(params.beta1) - 1
+    # Step 1: Select all atoms for which d(m, i) < alpha * (r_m + r_i). Denote this set as n1.
+
+    neighbour_atoms = []
+    for mark in marks:
+        cra = mark.to_cra(st[0])
+        neighbour_atoms.append(Atom(cra.atom, cra.residue, cra.chain, mark, st, atom))
+
+    ligand_atoms = []
+    if bonds:
+        ligand_atoms = [
+            a
+            for a in neighbour_atoms
+            if a.atom.name in metal_bonds and same_residue(a, metal) and a.symmetry == 0
+        ]
+        neighbour_atoms = [
+            a
+            for a in neighbour_atoms
+            if a not in ligand_atoms and not same_residue(a, metal) and a.symmetry == 0
+        ]
+
+    n1 = [
+        neighbour_atom
+        for neighbour_atom in neighbour_atoms
+        if not neighbour_atom.atom.element.is_metal
+        and distance(metal, neighbour_atom)
+        < _bond_length(metal, neighbour_atom) * params.alpha
+        and distance(metal, neighbour_atom)
+        > _bond_length(metal, neighbour_atom) * params.alpha1
+    ]
+
+    # Step 2: Select all atoms for which d(m, i) <= alpha1 * (r_m + r_i). Denote this set n0.
+    n0 = [
+        neighbour_atom
+        for neighbour_atom in neighbour_atoms
+        if not neighbour_atom.atom.element.is_metal
+        and distance(metal, neighbour_atom)
+        <= _bond_length(metal, neighbour_atom) * params.alpha1
+    ] + ligand_atoms
+
+    # Step 3: Remove atoms in n0 from n1
+    n1 = [a for a in n1 if a not in n0]
+
+    # Step 4-9: Apply the logic iteratively
+    beta_c = params.beta1[k]
+    while k >= 0:
+        n0, n1 = _prune_by_angle(ligand_obj.metal, n0, n1, beta_c, params)
+        k -= 1
+        beta_c = params.beta1[k]
+
+    n0.extend(n1)
+
+    # Add atoms to ligand_obj
+    neighbour_atoms = neighbour_atoms + ligand_atoms
+    for a in n0:
+        idx = [i for i, x in enumerate(neighbour_atoms) if x == a][0]
+        mark = marks[idx]
+        if mark.image_idx:
+            Logger().info(
+                f"This atom {a.atom.name} in {chain.name} - {residue.name} - {residue.seqid.num} come from symmetry copy {mark.image_idx}"
+            )
+
+        if same_residue(a, metal):
+            ligand_obj.add_ligand(a)
+
+        else:
+            ligand_obj.add_extra_ligand(a)
+
+
+def _build_site(metal: IAtom, chain, residue, marks, st, bonds, params: _DonorParams) -> Ligand:
+    """
+    Builds one metal site from the neighbour marks of the metal: symmetry-image
+    deduplication, simple or default donor filtering, filter_extra, the --coordination
+    trim, the CIF consistency check and the apex filter.
+
+    Args:
+        metal (IAtom): The metal atom.
+        chain (gemmi.Chain): The chain of the metal.
+        residue (gemmi.Residue): The residue of the metal.
+        marks (list): The neighbour marks of the metal.
+        st (gemmi.Structure): The structure.
+        bonds (dict): Metal-ligand bonds from the monomer file; empty when not given.
+        params (_DonorParams): The donor-search parameters.
+
+    Returns:
+        Ligand: The metal site.
+
+    Raises:
+        CifConsistencyError: When the donors do not match the monomer file bonds.
+    """
+    metal_name = metal.atom.name
+    metal_bonds = set(bonds.get(metal_name, []))
+    ligand_obj = Ligand(metal)
+    metal_altloc = altloc_code(metal)
+    if metal_altloc:
+        ligand_obj.conformers = (metal_altloc,)
+
+    marks = _site_marks(marks, metal.atom, st, bonds)
+    if params.simple:
+        _add_simple_donors(ligand_obj, metal, marks, st, bonds, metal_bonds, params)
+    else:
+        _add_default_donors(
+            ligand_obj, metal, chain, residue, marks, st, bonds, metal_bonds, params
+        )
+
+    # ligand_obj.filter_base()
+    ligand_obj.filter_extra()
+
+    if (
+        params.max_coordination_number
+        and ligand_obj.coordination() > params.max_coordination_number
+    ):
+        ligand_obj = ligand_obj.clean_the_farthest(
+            free=bool(bonds),
+            n=ligand_obj.coordination() - params.max_coordination_number,
+        )
+
+    if bonds and (
+        set(metal_bonds) != set([l.atom.name for l in ligand_obj.ligands])
+        or not cif_names_from_one_residue(ligand_obj.ligands)
+    ):
+        raise CifConsistencyError(
+            f"There is inconsistency between ligand(s) in the PDB and monomer file. Metal {metal_name} in {chain.name} - {residue.name} - {residue.seqid.num} has different number of neighbours than expected. Expected: {sorted(bonds.get(metal_name, []))}, found: {sorted([l.atom.name for l in ligand_obj.ligands])}"
+        )
+
+    # The apex filter is the last one: it needs the final donor set, and it
+    # must not contradict the donors prescribed by a monomer file.
+    ligand_obj.filter_apex_donors(include_base=not bonds)
+    return ligand_obj
+
+
+def _select_best(structures: list) -> list:
+    """
+    Keeps one site per metal name: the highest mean occupancy, then the lowest mean B.
+    """
+    best_structures = []
+    metals = np.unique([structure.metal.atom.name for structure in structures]).tolist()
+
+    for metal_name in metals:
+        metal_stuctures = [s for s in structures if metal_name == s.metal.name]
+        b_vlaues = [metal.mean_b() for metal in metal_stuctures]
+        occ_values = [metal.mean_occ() for metal in metal_stuctures]
+        best_occ = np.max(occ_values)
+        best_structures.append(
+            metal_stuctures[np.argmin(np.where(occ_values == best_occ, b_vlaues, np.inf))]
+        )
+    return best_structures
+
+
 def get_ligands(
     st, ligand, bonds=None, metal_metal_bonds=None, max_dist=10, only_best=False
 ) -> Tuple[list[Ligand], MetalBondRegistry]:
@@ -1261,63 +1633,14 @@ def get_ligands(
         st (gemmi.Structure): The structure.
         ligand (str): The name of the ligand.
         bonds (dict): Dictionary of metal-ligand bond information.
+        metal_metal_bonds (dict): Metal-metal bonds from the monomer file, or None.
         max_dist (float): The maximum distance for ligand searching.
         only_best (bool): Whether to return only the best ligand structures.
 
     Returns:
         A list of Ligand objects representing the ligands associated with the metal.
     """
-    scale = Config().scale()
-    alpha = Config().distance_threshold + 1
-    beta1 = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0]
-    alpha1 = 1.1
-    angle1 = 60
-
-    alpha = np.floor(alpha * 10) / 10
-    if alpha1 > alpha - 0.1:
-        alpha1 = np.round(alpha - 0.2, 1)
-    beta1 = [b for b in beta1 if b < alpha and b > alpha1]
-
-    def covalent_radii(element):
-        return gemmi.Element(element).covalent_r
-
-    def find_min_angle_and_update(center, n0, n1, beta_c):
-        if not n1:
-            return n0, n1
-
-        while True:
-            l_n1 = len(n1)
-            angles = [
-                (angle(a1, center, a2), a1, a2)
-                for a1 in n1 + n0
-                for a2 in n1 + n0
-                if a1 != a2
-            ]
-
-            if all(a > angle1 for a, _, _ in angles):
-                return n0, n1
-
-            angles = list(filter(lambda x: (x[1] in n1) or (x[2] in n1), angles))
-            _, min_a1, min_a2 = min(angles, key=lambda x: x[0])
-
-            coef_i = distance(center, min_a1) / (
-                covalent_radii(center.atom.element.name)
-                + covalent_radii(min_a1.atom.element.name)
-            )
-            coef_j = distance(center, min_a2) / (
-                covalent_radii(center.atom.element.name)
-                + covalent_radii(min_a2.atom.element.name)
-            )
-            max_coef_atom = min_a1 if coef_i > coef_j else min_a2
-
-            if max_coef_atom in n1 and max(coef_i, coef_j) > beta_c:
-                n1.remove(max_coef_atom)
-
-            if len(n1) == l_n1:
-                return n0, n1
-
-            if not n1:
-                return n0, n1
+    params = _DonorParams.from_config()
 
     if st is None:
         return None
@@ -1329,248 +1652,14 @@ def get_ligands(
     if not bonds:
         bonds = {}
 
-    for chain in st[0]:
-        for residue in chain:
-            if residue.name != ligand:
-                continue
-
-            for atom in residue:
-                if atom.element.is_metal:
-                    metal_name = atom.name
-                    metal_bonds = set(bonds.get(metal_name, []))
-                    metal = Atom(atom, residue, chain, None, st)
-                    ligand_obj = Ligand(metal)
-                    metal_altloc = altloc_code(metal)
-                    if metal_altloc:
-                        ligand_obj.conformers = (metal_altloc,)
-
-                    marks = ns.find_neighbors(atom, min_dist=0.1, max_dist=max_dist)
-
-                    metal_marks = [
-                        k
-                        for k in marks
-                        if k.image_idx == 0 and k.to_cra(st[0]).atom.element.is_metal
-                    ]
-                    for mark in metal_marks:
-                        cra = mark.to_cra(st[0])
-                        if cra.atom.name == metal_name:
-                            continue
-
-                        metal2 = Atom(cra.atom, cra.residue, cra.chain, None, st)
-                        if metal_metal_bonds is not None:
-
-                            if metal.is_same_locant(metal2) and metal2.atom.name in (
-                                metal_metal_bonds.get(metal_name, [])
-                            ):
-                                metal_metals.add_bond(MetalBond(metal, metal2))
-                        else:
-                            if (
-                                distance(metal, metal2)
-                                <= (
-                                    covalent_radii(metal.atom.element.name)
-                                    + covalent_radii(metal2.atom.element.name)
-                                )
-                                * Config().metal_scale()
-                            ):
-                                metal_metals.add_bond(MetalBond(metal, metal2))
-
-                    marks1 = [
-                        k
-                        for k in marks
-                        if k.image_idx == 0
-                        and not k.to_cra(st[0]).atom.element.is_metal
-                    ]
-                    # if not bonds:
-                    marks2 = [
-                        k
-                        for k in marks
-                        if k.image_idx != 0
-                        and not k.to_cra(st[0]).atom.element.is_metal
-                    ]
-                    if not bonds:
-                        for mark2 in marks2:
-                            cra2 = mark2.to_cra(st[0])
-                            if cra2.atom.occ + atom.occ > 1:
-                                marks1.append(mark2)
-                                continue
-                            for mark1 in marks1:
-                                cra1 = mark1.to_cra(st[0])
-                                if (
-                                    cra1.atom.name == cra2.atom.name
-                                    and same_residue(cra1, cra2, compare_name=False)
-                                    and cra1.atom.occ + cra2.atom.occ > atom.occ
-                                ):
-                                    break
-                            else:
-                                marks1.append(mark2)
-                    marks = marks1
-                    if Config().simple:
-                        for mark in marks:
-                            cra = mark.to_cra(st[0])
-                            if cra.atom.element.is_metal:
-                                continue
-
-                            l = Atom(cra.atom, cra.residue, cra.chain, mark, st, atom)
-                            if bonds:
-                                if same_residue(l, metal) and l.symmetry == 0:
-                                    if cra.atom.name in metal_bonds:
-                                        ligand_obj.add_ligand(l)
-                                elif (
-                                    distance(metal, l)
-                                    <= (
-                                        covalent_radii(metal.atom.element.name)
-                                        + covalent_radii(cra.atom.element.name)
-                                    )
-                                    * scale
-                                ):
-                                    ligand_obj.add_extra_ligand(l)
-                            elif (
-                                distance(metal, l)
-                                <= (
-                                    covalent_radii(metal.atom.element.name)
-                                    + covalent_radii(cra.atom.element.name)
-                                )
-                                * scale
-                            ):
-                                if same_residue(l, metal):
-                                    ligand_obj.add_ligand(l)
-                                else:
-                                    ligand_obj.add_extra_ligand(l)
-                    else:
-                        k = len(beta1) - 1
-                        # Step 1: Select all atoms for which d(m, i) < alpha * (r_m + r_i). Denote this set as n1.
-
-                        neighbour_atoms = []
-                        for mark in marks:
-                            cra = mark.to_cra(st[0])
-                            neighbour_atoms.append(
-                                Atom(cra.atom, cra.residue, cra.chain, mark, st, atom)
-                            )
-
-                        ligand_atoms = []
-                        if bonds:
-                            ligand_atoms = [
-                                a
-                                for a in neighbour_atoms
-                                if a.atom.name in metal_bonds
-                                and same_residue(a, metal)
-                                and a.symmetry == 0
-                            ]
-                            neighbour_atoms = [
-                                a
-                                for a in neighbour_atoms
-                                if a not in ligand_atoms
-                                and not same_residue(a, metal)
-                                and a.symmetry == 0
-                            ]
-
-                        n1 = [
-                            neighbour_atom
-                            for neighbour_atom in neighbour_atoms
-                            if not neighbour_atom.atom.element.is_metal
-                            and distance(metal, neighbour_atom)
-                            < (
-                                covalent_radii(metal.atom.element.name)
-                                + covalent_radii(neighbour_atom.atom.element.name)
-                            )
-                            * alpha
-                            and distance(metal, neighbour_atom)
-                            > (
-                                covalent_radii(metal.atom.element.name)
-                                + covalent_radii(neighbour_atom.atom.element.name)
-                            )
-                            * alpha1
-                        ]
-
-                        # Step 2: Select all atoms for which d(m, i) <= alpha1 * (r_m + r_i). Denote this set n0.
-                        n0 = [
-                            neighbour_atom
-                            for neighbour_atom in neighbour_atoms
-                            if not neighbour_atom.atom.element.is_metal
-                            and distance(metal, neighbour_atom)
-                            <= (
-                                covalent_radii(metal.atom.element.name)
-                                + covalent_radii(neighbour_atom.atom.element.name)
-                            )
-                            * alpha1
-                        ] + ligand_atoms
-
-                        # Step 3: Remove atoms in n0 from n1
-                        n1 = [a for a in n1 if a not in n0]
-
-                        # Step 4-9: Apply the logic iteratively
-                        beta_c = beta1[k]
-                        while k >= 0:
-                            n0, n1 = find_min_angle_and_update(
-                                ligand_obj.metal, n0, n1, beta_c
-                            )
-                            k -= 1
-                            beta_c = beta1[k]
-
-                        n0.extend(n1)
-
-                        # Add atoms to ligand_obj
-                        neighbour_atoms = neighbour_atoms + ligand_atoms
-                        for a in n0:
-                            idx = [i for i, x in enumerate(neighbour_atoms) if x == a][
-                                0
-                            ]
-                            mark = marks[idx]
-                            if mark.image_idx:
-                                Logger().info(
-                                    f"This atom {a.atom.name} in {chain.name} - {residue.name} - {residue.seqid.num} come from symmetry copy {mark.image_idx}"
-                                )
-
-                            if same_residue(a, metal):
-                                ligand_obj.add_ligand(a)
-
-                            else:
-                                ligand_obj.add_extra_ligand(a)
-
-                    # ligand_obj.filter_base()
-                    ligand_obj.filter_extra()
-
-                    if (
-                        Config().max_coordination_number
-                        and ligand_obj.coordination() > Config().max_coordination_number
-                    ):
-                        ligand_obj = ligand_obj.clean_the_farthest(
-                            free=bool(bonds),
-                            n=ligand_obj.coordination()
-                            - Config().max_coordination_number,
-                        )
-
-                    if bonds and (
-                        set(metal_bonds) != set([l.atom.name for l in ligand_obj.ligands])
-                        or not cif_names_from_one_residue(ligand_obj.ligands)
-                    ):
-                        raise ValueError(
-                            f"There is inconsistency between ligand(s) in the PDB and monomer file. Metal {metal_name} in {chain.name} - {residue.name} - {residue.seqid.num} has different number of neighbours than expected. Expected: {sorted(bonds.get(metal_name, []))}, found: {sorted([l.atom.name for l in ligand_obj.ligands])}"
-                        )
-
-                    # The apex filter is the last one: it needs the final donor set, and it
-                    # must not contradict the donors prescribed by a monomer file.
-                    ligand_obj.filter_apex_donors(include_base=not bonds)
-
-                    structures.append(ligand_obj)
+    for chain, residue, atom in _metal_atoms(st, ligand):
+        metal = Atom(atom, residue, chain, None, st)
+        marks = ns.find_neighbors(atom, min_dist=0.1, max_dist=max_dist)
+        _register_metal_bonds(metal, marks, st, metal_metal_bonds, metal_metals, params)
+        structures.append(_build_site(metal, chain, residue, marks, st, bonds, params))
 
     if only_best:
-        best_structures = []
-        metals = np.unique(
-            [structure.metal.atom.name for structure in structures]
-        ).tolist()
-
-        for metal_name in metals:
-            metal_stuctures = [s for s in structures if metal_name == s.metal.name]
-            b_vlaues = [metal.mean_b() for metal in metal_stuctures]
-            occ_values = [metal.mean_occ() for metal in metal_stuctures]
-            best_occ = np.max(occ_values)
-            best_structures.append(
-                metal_stuctures[
-                    np.argmin(np.where(occ_values == best_occ, b_vlaues, np.inf))
-                ]
-            )
-        structures = best_structures
+        structures = _select_best(structures)
 
     return structures, metal_metals
 
