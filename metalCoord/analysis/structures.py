@@ -75,12 +75,7 @@ class IAtom(ABC):
         Returns:
             bool: True if the atoms are the same locant, False otherwise.
         """
-        return (
-            self.residue.name == atom.residue.name
-            and self.residue.seqid.num == atom.residue.seqid.num
-            and self.chain.name == atom.chain.name
-            and self.symmetry == atom.symmetry
-        )
+        return same_residue(self, atom) and self.symmetry == atom.symmetry
 
 
 class Atom(IAtom):
@@ -1132,6 +1127,55 @@ def altloc_code(atom: IAtom) -> str:
     return "" if code in (".", "?") else code
 
 
+def clean_icode(icode) -> str:
+    """Map the blank insertion code spellings ("", ".", "?", "\\x00", " ") to ""."""
+    icode = (icode or "").replace("\x00", "").strip()
+    return "" if icode in (".", "?") else icode
+
+
+def same_residue(atom1, atom2, compare_name: bool = True) -> bool:
+    """
+    Checks whether two atoms belong to the same residue: same chain, sequence number and
+    insertion code, and, when ``compare_name`` is set, the same residue name.
+
+    Args:
+        atom1: An object with ``chain`` and ``residue`` (an IAtom or a gemmi CRA).
+        atom2: An object with ``chain`` and ``residue`` (an IAtom or a gemmi CRA).
+        compare_name (bool): Whether the residue names must match too.
+
+    Returns:
+        bool: True if both atoms belong to the same residue.
+    """
+    return (
+        atom1.chain.name == atom2.chain.name
+        and atom1.residue.seqid.num == atom2.residue.seqid.num
+        and clean_icode(atom1.residue.seqid.icode)
+        == clean_icode(atom2.residue.seqid.icode)
+        and (not compare_name or atom1.residue.name == atom2.residue.name)
+    )
+
+
+def _residue_identity(atom: IAtom) -> tuple:
+    """The (chain, sequence number, insertion code, residue name) of an atom."""
+    return (
+        atom.chain.name,
+        atom.residue.seqid.num,
+        clean_icode(atom.residue.seqid.icode),
+        atom.residue.name,
+    )
+
+
+def cif_names_from_one_residue(ligands) -> bool:
+    """
+    Checks that no atom name among the ligands comes from two different residues.
+    Altloc copies of one atom (O1.A, O1.B) share their residue and are allowed.
+    """
+    residues_by_name = {}
+    for l in ligands:
+        residues_by_name.setdefault(l.atom.name, set()).add(_residue_identity(l))
+    return all(len(r) == 1 for r in residues_by_name.values())
+
+
 def same_crystal_copy(atom1: IAtom, atom2: IAtom) -> bool:
     """
     Checks whether two atoms come from the same crystal copy, i.e. the same symmetry
@@ -1353,8 +1397,7 @@ def get_ligands(
                                 cra1 = mark1.to_cra(st[0])
                                 if (
                                     cra1.atom.name == cra2.atom.name
-                                    and cra1.residue.seqid.num == cra2.residue.seqid.num
-                                    and cra1.chain.name == cra2.chain.name
+                                    and same_residue(cra1, cra2, compare_name=False)
                                     and cra1.atom.occ + cra2.atom.occ > atom.occ
                                 ):
                                     break
@@ -1369,12 +1412,7 @@ def get_ligands(
 
                             l = Atom(cra.atom, cra.residue, cra.chain, mark, st, atom)
                             if bonds:
-                                if (
-                                    cra.residue.name == ligand
-                                    and cra.residue.seqid.num == residue.seqid.num
-                                    and cra.chain.name == chain.name
-                                    and l.symmetry == 0
-                                ):
+                                if same_residue(l, metal) and l.symmetry == 0:
                                     if cra.atom.name in metal_bonds:
                                         ligand_obj.add_ligand(l)
                                 elif (
@@ -1394,11 +1432,7 @@ def get_ligands(
                                 )
                                 * scale
                             ):
-                                if (
-                                    cra.residue.name == ligand
-                                    and cra.residue.seqid.num == residue.seqid.num
-                                    and cra.chain.name == chain.name
-                                ):
+                                if same_residue(l, metal):
                                     ligand_obj.add_ligand(l)
                                 else:
                                     ligand_obj.add_extra_ligand(l)
@@ -1419,20 +1453,14 @@ def get_ligands(
                                 a
                                 for a in neighbour_atoms
                                 if a.atom.name in metal_bonds
-                                and a.residue.name == ligand
-                                and a.residue.seqid.num == residue.seqid.num
-                                and a.chain.name == chain.name
+                                and same_residue(a, metal)
                                 and a.symmetry == 0
                             ]
                             neighbour_atoms = [
                                 a
                                 for a in neighbour_atoms
                                 if a not in ligand_atoms
-                                and (
-                                    a.residue.name != ligand
-                                    or a.residue.seqid.num != residue.seqid.num
-                                    or a.chain.name != chain.name
-                                )
+                                and not same_residue(a, metal)
                                 and a.symmetry == 0
                             ]
 
@@ -1493,11 +1521,7 @@ def get_ligands(
                                     f"This atom {a.atom.name} in {chain.name} - {residue.name} - {residue.seqid.num} come from symmetry copy {mark.image_idx}"
                                 )
 
-                            if (
-                                a.residue.name == ligand
-                                and a.residue.seqid.num == residue.seqid.num
-                                and a.chain.name == chain.name
-                            ):
+                            if same_residue(a, metal):
                                 ligand_obj.add_ligand(a)
 
                             else:
@@ -1516,8 +1540,9 @@ def get_ligands(
                             - Config().max_coordination_number,
                         )
 
-                    if bonds and set(metal_bonds) != set(
-                        [l.atom.name for l in ligand_obj.ligands]
+                    if bonds and (
+                        set(metal_bonds) != set([l.atom.name for l in ligand_obj.ligands])
+                        or not cif_names_from_one_residue(ligand_obj.ligands)
                     ):
                         raise ValueError(
                             f"There is inconsistency between ligand(s) in the PDB and monomer file. Metal {metal_name} in {chain.name} - {residue.name} - {residue.seqid.num} has different number of neighbours than expected. Expected: {sorted(bonds.get(metal_name, []))}, found: {sorted([l.atom.name for l in ligand_obj.ligands])}"
