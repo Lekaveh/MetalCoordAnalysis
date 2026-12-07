@@ -448,3 +448,151 @@ def test_json2restraints_triangles(equivalents_with_operator: bool, tmp_path: Pa
         assert len(geom.angles) == len(angle_lines)
     else:
         warnings.warn("servalcat not available: Servalcat checks not run")
+
+
+# --- Conformer sites of one metal atom (metalCoord stats --conformers auto) ---
+def make_atom(name: str, sequence: int, altloc: str = "", icode: str = ".") -> dict[str, Any]:
+    return {
+        "name": name, "element": name[0], "chain": "A", "residue": "HOH", "sequence": sequence,
+        "icode": icode, "altloc": altloc, "symmetry": 0,
+    }
+
+
+def make_centroid(*members: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "centroid", "members": list(members)}
+
+
+def make_dist(ligand: dict[str, Any], *distances: float) -> dict[str, Any]:
+    return {"ligand": ligand, "distance": list(distances), "std": [0.1] * len(distances)}
+
+
+def make_angle(ligand1: dict[str, Any], ligand2: dict[str, Any], angle: float) -> dict[str, Any]:
+    return {"ligand1": ligand1, "ligand2": ligand2, "angle": angle, "std": 5.0}
+
+
+def make_site(
+    conformers: list[str], weight: float, altloc: str = "", class_name: str = "tetrahedral", **sections: Any
+) -> dict[str, Any]:
+    ligand = {
+        "class": class_name, "procrustes": 0.1, "coordination": 4, "count": 10, "description": "",
+        "descriptor": "", "base": [], "pdb": [], "angles": [], **sections,
+    }
+    return {
+        "chain": "A", "residue": "ZN", "sequence": 401, "icode": ".", "altloc": altloc, "metal": "ZN",
+        "conformers": conformers, "conformer_weight": weight, "conformer_flags": [], "ligands": [ligand],
+    }
+
+
+def split_sites(class_b: str = "tetrahedral") -> list[dict[str, Any]]:
+    """Conformer sites A (0.4) and B (0.6) of a Zn atom without altloc. Waters 501 and 502 have no altloc,
+    water 503 has copies A and B, water 504 (no altloc) is a donor only in conformer A."""
+    o1, o2, o4 = make_atom("O", 501), make_atom("O", 502), make_atom("O", 504)
+    return [
+        make_site(
+            ["A"], 0.4,
+            pdb=[make_dist(o1, 1.91, 2.11), make_dist(o2, 2.01), make_dist(make_atom("O", 503, "A"), 2.02), make_dist(o4, 2.03)],
+            angles=[make_angle(o1, o2, 101.0), make_angle(o1, make_atom("O", 503, "A"), 102.0), make_angle(o1, o4, 103.0)],
+        ),
+        make_site(
+            ["B"], 0.6, class_name=class_b,
+            # blank insertion code given as "" and ligands of the first angle swapped: still the same atoms
+            pdb=[make_dist(make_atom("O", 501, icode=""), 1.92, 2.12), make_dist(o2, 2.06), make_dist(make_atom("O", 503, "B"), 2.07)],
+            angles=[make_angle(o2, o1, 111.0), make_angle(o1, make_atom("O", 503, "B"), 112.0)],
+        ),
+    ]
+
+
+def run_sites(tmp_path: Path, sites: list[dict[str, Any]], equivalents: list[Any] | None = None) -> dict[str, Any]:
+    json_path = tmp_path / "sites.json"
+    json_path.write_text(json.dumps(sites), encoding="utf-8")
+    equivalents_path = ""
+    if equivalents:
+        equivalents_path = str(tmp_path / "equivalents.json")
+        Path(equivalents_path).write_text(json.dumps(equivalents), encoding="utf-8")
+    prefix = tmp_path / "out"
+    json2restraints_main([str(json_path)], outputPrefix=str(prefix), jsonEquivalentsPath=equivalents_path)
+    txt = prefix.with_suffix(".txt").read_text(encoding="utf-8").splitlines()
+    restraints: dict[str, Any] = {"dist": [], "angl": [], "cdist": [], "cangl": []}
+    for r in json.loads(prefix.with_suffix(".json").read_text(encoding="utf-8")):
+        ligands = [
+            "+".join(f"{s['resi']}{s['names'][0]}{s.get('alt', '')}" for s in specs)
+            for specs in r["restr"]["specs"] if specs[0]["resi"] != 401
+        ]
+        restraints[r["rest_type"]].append((*ligands, r["restr"]["value"]))
+    assert len([line for line in txt if line.startswith("exte dist ")]) == len(restraints["dist"])
+    assert len([line for line in txt if line.startswith("exte angle ")]) == len(restraints["angl"])
+    restraints["buster"] = (tmp_path / "out_buster.txt").read_text(encoding="utf-8").splitlines()
+    restraints["phenix"] = prefix.with_suffix(".params").read_text(encoding="utf-8")
+    return restraints
+
+
+def test_conformer_sites_shared_restraints_once(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Restraints without any altloc are written once, with all distance variants, from the site
+    with the highest weight which has them (even if it is listed later)."""
+    out = run_sites(tmp_path, split_sites())
+    assert sorted(out["dist"]) == [
+        ("501O", 1.92), ("501O", 2.12), ("502O", 2.06), ("503OA", 2.02), ("503OB", 2.07), ("504O", 2.03),
+    ]
+    assert sorted(out["angl"]) == [
+        ("501O", "503OA", 102.0), ("501O", "503OB", 112.0), ("501O", "504O", 103.0), ("502O", "501O", 111.0),
+    ]
+    bonds = [line.split()[4:] for line in out["buster"] if line.startswith("add bond ")]
+    assert sorted(b[1] for b in bonds) == ["A|501:O", "A|502:O", "A|503:O.A", "A|503:O.B", "A|504:O"]
+    assert out["phenix"].count("bond {") == 5 and out["phenix"].count("angle {") == 4
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_conformer_sites_equivalents(tmp_path: Path) -> None:
+    """-e adds the equivalent atom to each conformer site: its restraints must be written only once."""
+    out = run_sites(tmp_path, split_sites(), [[make_atom("O", 502), make_atom("O", 602)]])
+    # (502 and its equivalent 602 have the same restraint, angles with 502 are deleted)
+    assert [r for r in out["dist"] if r[0] in ("502O", "602O")] == [("502O", 2.06), ("602O", 2.06)]
+    assert len(out["dist"]) == 7
+    assert len(out["angl"]) == 3 and not [r for r in out["angl"] if "502O" in r]
+    assert len([line for line in out["buster"] if line.endswith("A|602:O")]) == 1
+
+
+def test_conformer_sites_class_disagreement(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = run_sites(tmp_path, split_sites(class_b="square-planar"))
+    err = capsys.readouterr().err
+    assert err.count("WARNING") == 1
+    assert "A401/ZN: B: square-planar, A: tetrahedral" in err
+    assert len(out["dist"]) == 6
+
+
+def test_conformer_sites_centroids(tmp_path: Path) -> None:
+    """Centroid restraints are compared by the members of the centroids."""
+    oe1, oe2, o = make_atom("OE1", 31), make_atom("OE2", 31), make_atom("O", 501)
+    od = {alt: make_centroid(make_atom("OD1", 65, alt), make_atom("OD2", 65, alt)) for alt in "AB"}
+    sites = [
+        make_site(
+            [alt], weight,
+            grouped_base=[{"ligand": c, "distance": d, "std": 0.1} for c in (centroid, od[alt])],
+            grouped_angles=[make_angle(centroid, o, 90 + d), make_angle(od[alt], o, 100 + d)],
+        )
+        for alt, weight, d, centroid in (
+            ("A", 0.7, 2.1, make_centroid(oe1, oe2)),
+            ("B", 0.3, 2.2, make_centroid(oe2, oe1)),
+        )
+    ]
+    out = run_sites(tmp_path, sites)
+    assert out["cdist"] == [("31OE1+31OE2", 2.1), ("65OD1A+65OD2A", 2.1), ("65OD1B+65OD2B", 2.2)]
+    assert out["cangl"] == [
+        ("31OE1+31OE2", "501O", 92.1), ("65OD1A+65OD2A", "501O", 102.1), ("65OD1B+65OD2B", "501O", 102.2),
+    ]
+
+
+def test_metal_with_own_altloc_shares_nothing(tmp_path: Path) -> None:
+    o = make_atom("O", 501)
+    sites = [make_site([alt], w, altloc=alt, pdb=[make_dist(o, d)]) for alt, w, d in (("A", 0.6, 2.0), ("B", 0.4, 2.1))]
+    assert run_sites(tmp_path, sites)["dist"] == [("501O", 2.0), ("501O", 2.1)]
+
+
+def test_sites_without_conformer_fields(tmp_path: Path) -> None:
+    """JSON files from older MetalCoord versions: equal weights, the first listed site is kept."""
+    sites = split_sites()
+    for site in sites:
+        for key in ("conformers", "conformer_weight", "conformer_flags"):
+            del site[key]
+    out = run_sites(tmp_path, sites)
+    assert [r for r in out["dist"] if r[0] == "501O"] == [("501O", 1.91), ("501O", 2.11)]

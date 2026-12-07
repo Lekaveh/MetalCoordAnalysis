@@ -36,6 +36,11 @@ Note that centroid restraints are supported only in the Servalcat JSON format. T
 mc_restraints.json (and mc_restraints.yaml referring to it) do not contain any restraints for grouped ligand
 atoms (e.g. bidentate carboxylate oxygens) collapsed to a centroid in a grouped-fallback coordination class.
 
+If MetalCoord split a metal site by alternative conformations (metalCoord stats --conformers auto), there are
+more records for the same metal atom. Restraints involving only atoms without an altloc code are then written
+just once, from the conformer with the highest weight. A warning is printed if different coordination classes
+were selected for the conformers.
+
 When a structure model (PDB/mmCIF file) is given, the original metal-related LINK/connection records specified
 in the input PDB/mmCIF file (and records referring to atoms not found in the model) are deleted and then
 the metal-related links are added again from scratch based on the MetalCoord analysis. To turn off the deletion
@@ -64,6 +69,9 @@ __date__ = "2026-11-20"
 
 import json
 import math
+import sys
+from collections import defaultdict
+from collections.abc import Hashable
 from typing import Any
 
 try:
@@ -108,10 +116,9 @@ def servalcat_group_specs(atom: Atom) -> list[AtomSpec]:
     A centroid from MetalCoord ("kind": "centroid") gives a group of all its members,
     a regular atom gives a group of one atom.
     Atoms from symmetry-related molecules are marked with "symm": true."""
-    members = atom["members"] if atom.get("kind") == "centroid" else [atom]
     return [
         servalcat_atom_spec(m["chain"], m["sequence"], m["icode"], m["name"], m["altloc"], m["symmetry"])
-        for m in members
+        for m in _group_atoms(atom)
     ]
 
 
@@ -147,6 +154,85 @@ def select_coordination_class(ligands: list[CoordinationClass]) -> CoordinationC
         if is_grouped_class(ligand):
             return ligand
     return ligands[0]
+
+
+def _clean_icode(icode: str | None) -> str:
+    """Insertion code, "" if blank (it is "." or "" or null in the MetalCoord JSON)."""
+    return (icode or "").strip(". ")
+
+
+def _group_atoms(atom: Atom) -> list[Atom]:
+    """Members of a centroid, or a list of the atom itself for a regular atom."""
+    return atom["members"] if atom.get("kind") == "centroid" else [atom]
+
+
+def _blank_id(atom: Atom) -> Hashable | None:
+    """Identifier of an atom or a centroid (independent of the order of its members).
+    Returns None if any of the atoms has an altloc code."""
+    members = _group_atoms(atom)
+    if any(m["altloc"] for m in members):
+        return None
+    return frozenset(
+        tuple(_clean_icode(m[k]) if k == "icode" else m[k] or "" for k in ATOM_ID_KEYS) for m in members
+    )
+
+
+def _class_label(ligand: CoordinationClass) -> str:
+    """Name of the coordination class, marked if it contains grouped ligands."""
+    return str(ligand["class"]) + (" (grouped ligands)" if is_grouped_class(ligand) else "")
+
+
+def dedupe_shared_restraints(sites: list[dict[str, Any]]) -> None:
+    """Select the coordination class of each site (stored as site["_selected"]) and remove restraints
+    repeated in the conformer sites of the same metal atom.
+
+    Restraints of a metal atom without altloc to ligand atoms without altloc are listed in all its conformer
+    sites. Each such record is kept, with all its distance variants, only in the site with the highest
+    conformer_weight which contains it. Records including an atom with altloc belong to one conformer and
+    are not changed. A metal atom with its own altloc does not share any restraints."""
+    groups: dict[Hashable, list[dict[str, Any]]] = defaultdict(list)
+    for site in sites:
+        site["_selected"] = select_coordination_class(site["ligands"])
+        if site["_selected"]:
+            groups[(site["chain"], site["sequence"], _clean_icode(site["icode"]), site["metal"])].append(site)
+
+    for (chain, sequence, icode, metal), group in groups.items():
+        if len(group) < 2:
+            continue
+        # JSON files from older MetalCoord versions do not include conformer_weight and conformers
+        group.sort(key=lambda s: (-s.get("conformer_weight", 1.0), s.get("conformers", [])))
+        if len({_class_label(site["_selected"]) for site in group}) > 1:
+            classes = ", ".join(
+                f"{'+'.join(site.get('conformers', [])) or site['altloc'] or '-'}: {_class_label(site['_selected'])}"
+                for site in group
+            )
+            sys.stderr.write(
+                f"WARNING: Different coordination classes selected for conformers of {chain}{sequence}{icode}/{metal}: {classes}\n"
+            )
+        seen: set[Hashable] = set()  # records in the previous sites
+        for site in group:
+            if site["altloc"]:
+                continue
+            selected = site["_selected"]
+            seen_site: set[Hashable] = set()
+            for section, kind, atom_keys in (
+                ("base", "dist", ("ligand",)),
+                ("pdb", "dist", ("ligand",)),
+                ("angles", "angle", ("ligand1", "ligand2")),
+                ("grouped_base", "cdist", ("ligand",)),
+                ("grouped_angles", "cangle", ("ligand1", "ligand2")),
+            ):
+                kept = []
+                for record in selected.get(section) or []:
+                    atom_ids = [_blank_id(record[k]) for k in atom_keys]
+                    if None not in atom_ids:
+                        key = (kind, frozenset(atom_ids))  # angles: the order of ligands does not matter
+                        if key in seen:
+                            continue
+                        seen_site.add(key)
+                    kept.append(record)
+                selected[section] = kept
+            seen |= seen_site
 
 
 def atom_address(st: gemmi.Structure, atom: Atom) -> gemmi.AtomAddress:
@@ -319,6 +405,9 @@ def main(
                             if j not in angle_restraints_to_delete
                         ]
 
+    # Write the restraints shared by more conformer sites of the same metal atom only once
+    dedupe_shared_restraints(d)
+
     outputLines: list[str] = []
     outputRestraintsJson: list[dict[str, Any]] = []
     outputLinesCoot: list[str] = []
@@ -348,7 +437,7 @@ def main(
                 atom_metal["altloc"],
             )
         ]
-        selected_class = select_coordination_class(atom_metal["ligands"])
+        selected_class = atom_metal["_selected"]
         for ligand in [selected_class] if selected_class else []:
             outputLines.append(
                 f"# {atom_metal['chain']}{atom_metal['sequence_icode']}/{atom_metal['metal']} {atom_metal['altloc']} {atom_metal['residue']}; class: {ligand['class']}; procrustes: {str(ligand['procrustes'])}; coordination: {str(ligand['coordination'])}; count: {str(ligand['count'])}; description: {str(ligand['description'])}\n"
@@ -659,7 +748,7 @@ def main(
         # as their coordination is handled by the restraints in the Buster restraints file.
         # Other links (e.g. disulfide bridges, modified residues) are kept.
         metals = {
-            (a["chain"], int(a["sequence"]), (a["icode"] or "").strip(". "), a["metal"]) for a in d
+            (a["chain"], int(a["sequence"]), _clean_icode(a["icode"]), a["metal"]) for a in d
         }
         st_buster = st.clone()
         connections_buster = gemmi.ConnectionList()
@@ -675,7 +764,6 @@ def main(
             try:
                 st_out.write_pdb(pdbPath)
             except Exception as e:
-                import sys
                 import os
 
                 sys.stderr.write(f"WARNING: Output PDB file {pdbPath} could not be written: ")
