@@ -22,11 +22,11 @@ TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "data" / "site_viewer.html
 Atom = dict[str, Any]
 # Colours of elements which are not shown in the default colour (carbon is set in the viewer)
 ELEMENT_COLOURS = {
-    "H": "e8e8e8", "N": "4f74ff", "O": "ff4a3d", "F": "7fd858", "P": "ff8c1a", "S": "f2cf35", "Cl": "2fd83a",
-    "Se": "ffa100", "Br": "b5483a", "I": "a040c0", "Na": "ab5cf2", "Mg": "6fd422", "Al": "bfa6a6", "K": "8f40d4",
+    "H": "e8e8e8", "D": "e8e8e8", "N": "4f74ff", "O": "ff4a3d", "F": "7fd858", "P": "ff8c1a", "S": "f2cf35",
+    "Cl": "2fd83a", "Se": "ffa100", "Br": "b5483a", "I": "a040c0", "Na": "ab5cf2", "Mg": "6fd422", "Al": "bfa6a6",
     "Ca": "35c96b", "V": "a6a6ab", "Cr": "8a99c7", "Mn": "9c7ac7", "Fe": "e06633", "Co": "f090a0", "Ni": "50d050",
     "Cu": "d1873a", "Zn": "8f93d1", "Mo": "54b5b5", "Cd": "ffd98f", "W": "2194d6", "Pt": "c0c0d0", "Au": "ffd123",
-    "Hg": "b8b8d0",
+    "Hg": "b8b8d0", "K": "8f40d4",
 }  # fmt: skip
 DEFAULT_COLOUR = "d27fd0"
 

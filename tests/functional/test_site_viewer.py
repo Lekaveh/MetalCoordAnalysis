@@ -190,3 +190,10 @@ def test_batch_passes_html() -> None:
     options = {**UPDATE_DEFAULTS, "input": "a.cif", "output": "b.cif"}
     assert _build_update_args(options).html is False
     assert _build_update_args({**options, "html": True}).html is True
+
+
+def test_deuterium_is_coloured_as_hydrogen() -> None:
+    st = gemmi.read_structure(str(MODELS / "4dl8.cif"))
+    st[0]["A"][0][0].element = gemmi.Element("D")
+    data = build_data(st, json.loads((TUTORIAL / "4dl8_AF3_mc.json").read_text()))
+    assert dict((e[0], e[1]) for e in data["elements"])["D"] == "e8e8e8"

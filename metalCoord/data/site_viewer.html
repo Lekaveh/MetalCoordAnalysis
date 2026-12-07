@@ -116,6 +116,7 @@ const sites = D.sites.map(s => {
   });
   return site;
 });
+const isH = a => a.el.symbol === "H" || a.el.symbol === "D";  // deuterium in neutron structures
 const classOf = s => s.classes[s.cls] || {name:"", distances:[], angles:[], vertices:[], donors:[]};
 const metals = new Set(sites.map(s => s.metal));
 const isWater = r => ["HOH", "DOD", "WAT"].includes(r.name);
@@ -126,7 +127,7 @@ const isWater = r => ["HOH", "DOD", "WAT"].includes(r.name);
     const [x, y, z] = a.p.map(v => Math.floor(v/size));
     for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (let k = -1; k < 2; k++)
       for (const b of grid.get(key(x+i, y+j, z+k)) || []) {
-        if (a.res.op !== b.res.op || (a.alt && b.alt && a.alt !== b.alt) || (a.el.symbol === "H" && b.el.symbol === "H")) continue;
+        if (a.res.op !== b.res.op || (a.alt && b.alt && a.alt !== b.alt) || (isH(a) && isH(b))) continue;
         if (a.res !== b.res && (isWater(a.res) || isWater(b.res))) continue;  // close waters with partial occupancies
         const d = norm(sub(a.p, b.p));
         if (d > 0.4 && d < Math.min(a.el.r + b.el.r + 0.3, size)) { a.bonds.push(b); b.bonds.push(a); }
@@ -270,7 +271,7 @@ function rebuild() {  // geometry of everything visible
   const alts = new Set(shownSites().flatMap(s => [...s.conformers, s.metal.alt, ...classOf(s).donors.map(a => a.alt)]).filter(Boolean));
   const visible = a => {
     if (donors.has(a) || centres.includes(a)) return true;
-    if (a.el.symbol === "H" && !S.h) return false;
+    if (isH(a) && !S.h) return false;
     if (!a.alt || S.alt) return true;
     const own = [...new Set(a.res.atoms.map(x => x.alt).filter(Boolean))];
     const wanted = own.filter(x => alts.has(x));
