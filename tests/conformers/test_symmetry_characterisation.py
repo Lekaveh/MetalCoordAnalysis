@@ -6,7 +6,9 @@ keeps an image when its occupancy plus the metal occupancy exceeds 1, and otherw
 drops it when an asymmetric-unit copy of the same atom (any altloc) already accounts for
 the metal occupancy. So the image of 501 A is a donor, the image of 501 B is not.
 
-The conformer split (step 5) must keep this donor set or explain the change.
+With --conformers auto (step 5) each conformer gets its own site. The deduplication then
+compares copies of one letter only: A + A' has the occupancy to be kept, as before, and
+the image of 501 B is still dropped, now because of 501 B itself (0.4 + 0.4 > 0.5).
 """
 
 import gemmi
@@ -99,3 +101,19 @@ def test_special_position_donors(tmp_path, config_state, simple):
     assert site.conformers == ()
     assert site.conformer_weight == pytest.approx(0.5)
     assert len(registry) == 0
+
+
+@pytest.mark.parametrize("simple", [False, True])
+def test_special_position_donors_per_conformer(
+    tmp_path, config_state, monkeypatch, simple
+):
+    config_state.simple = simple
+    monkeypatch.setattr(config_state, "conformers", "auto")
+
+    structures, _ = get_ligands(_special_position_model(tmp_path), "ZN")
+
+    assert {s.conformers: _donors(s) for s in structures} == {
+        (letter,): [d for d in EXPECTED_DONORS if d[1] in ("", letter)]
+        for letter in "AB"
+    }
+    assert [s.conformer_weight for s in structures] == pytest.approx([0.6, 0.4])

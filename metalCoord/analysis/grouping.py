@@ -438,6 +438,35 @@ def _ligand_graph_key(structure: Ligand, atom: IAtom):
     return _atom_key(atom)[:-2] + (0, "x,y,z")
 
 
+def _graph_views(graph: nx.Graph, structure: Ligand) -> list[nx.Graph]:
+    """The graphs in which connecting paths of a site are searched.
+
+    A site built for altloc conformers gets one view per letter, holding the
+    atoms without altloc and those of that letter, so a path cannot pass through
+    another conformer. An unsplit site and the CIF graph (whose nodes are atom
+    names) use the whole graph.
+    """
+    if not structure.conformers or structure.nonmetal_bonds:
+        return [graph]
+    return [
+        nx.subgraph_view(
+            graph, filter_node=lambda key, letter=letter: key[5] in ("", letter)
+        )
+        for letter in structure.conformers
+    ]
+
+
+def _shortest_path(views: list[nx.Graph], key1, key2) -> Optional[list]:
+    """The shortest path between two nodes over all views, or None."""
+    paths = []
+    for view in views:
+        try:
+            paths.append(nx.shortest_path(view, key1, key2))
+        except (nx.NetworkXNoPath, nx.NodeNotFound):
+            continue
+    return min(paths, key=len) if paths else None
+
+
 def _materialise_bridges(bridge_keys, node_index, st) -> list[IAtom]:
     """Turn bridge node keys into `Atom` IAtoms (model path only).
 
@@ -475,6 +504,7 @@ def create_grouped_view(
         graph, node_index = _graph_from_cif(structure)
     else:
         graph, node_index = _cached_graph_from_model(structure, graph_cache)
+    views = _graph_views(graph, structure)
     st = getattr(structure.metal, "structure", None)
     max_edges = max_bridge_atoms + 1
 
@@ -500,9 +530,8 @@ def create_grouped_view(
             key2 = _ligand_graph_key(structure, atom2)
             if key1 not in graph or key2 not in graph:
                 continue
-            try:
-                path = nx.shortest_path(graph, key1, key2)
-            except nx.NetworkXNoPath:
+            path = _shortest_path(views, key1, key2)
+            if path is None:
                 continue
             if len(path) - 1 > max_edges:
                 continue

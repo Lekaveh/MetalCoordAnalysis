@@ -1,9 +1,11 @@
 import os
 import math
+from collections import Counter
 from typing import Tuple
 import gemmi
 from tqdm import tqdm
 from metalCoord.analysis.classes import Classificator
+from metalCoord.analysis.conformers import metal_position
 from metalCoord.analysis.data import DB
 from metalCoord.analysis.grouping import (
     create_grouped_view,
@@ -278,6 +280,9 @@ def find_classes_from_structures(
     classes = {}
     cleaned_sites = set()
     graph_cache = {}
+    # One conformer site that cannot take a forced class must not abort the others.
+    sites_per_position = Counter(metal_position(s) for s in structures)
+    skipped = {}  # metal position -> first error
     for structure in tqdm(
         structures, desc="Structures", position=0, disable=not Logger().progress_bars
     ):
@@ -314,8 +319,20 @@ def find_classes_from_structures(
                     cleaned_sites.add(structure)
 
         if not structure_classes and direct_error is not None:
-            raise direct_error
+            position = metal_position(structure)
+            if sites_per_position[position] == 1:
+                raise direct_error
+            Logger().warning(
+                f"{structure} (conformers: {', '.join(structure.conformers) or 'none'}): {direct_error} The site is skipped."
+            )
+            skipped.setdefault(position, direct_error)
+            continue
         classes[structure] = structure_classes
+
+    classified = {metal_position(s) for s, found in classes.items() if found}
+    for position, error in skipped.items():
+        if position not in classified:
+            raise error
 
     for structure, structure_classes in classes.items():
         candidantes = []

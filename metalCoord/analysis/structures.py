@@ -6,6 +6,15 @@ from typing import Optional, Tuple
 import gemmi
 import numpy as np
 
+from metalCoord.analysis.conformers import (
+    ConformerPlan,
+    clean_altloc,
+    clean_icode,
+    donor_key,
+    metal_position,
+    plan_conformers,
+    site_rank,
+)
 from metalCoord.cif.utils import ATOM_ID, TYPE_SYMBOL, COORDS
 from metalCoord.config import Config
 from metalCoord.logging import Logger
@@ -17,6 +26,9 @@ APEX_PLANE_CUT = 30.0  # degrees; metal out-of-plane tilt below this = metal in 
 APEX_MAX_ANGLE = 170.0  # degrees; above this the A-C-B plane is numerically unstable
 APEX_MIN_SEPARATION = 0.5  # angstrom; closer than this the atoms are overlapping copies
 APEX_BOND_SCALE = 1.3  # covalent-radii multiplier defining a donor-donor bond
+
+# Flag of a site that was not split because its altloc labels contradict each other.
+INCONSISTENT_LETTERS = "inconsistent-letters"
 
 
 class IAtom(ABC):
@@ -1124,14 +1136,7 @@ def altloc_code(atom: IAtom) -> str:
     Returns:
         The altloc code without the placeholders used by gemmi and mmCIF.
     """
-    code = (atom.atom.altloc or "").strip().replace("\x00", "")
-    return "" if code in (".", "?") else code
-
-
-def clean_icode(icode) -> str:
-    """Map the blank insertion code spellings ("", ".", "?", "\\x00", " ") to ""."""
-    icode = (icode or "").replace("\x00", "").strip()
-    return "" if icode in (".", "?") else icode
+    return clean_altloc(atom.atom.altloc)
 
 
 def same_residue(atom1, atom2, compare_name: bool = True) -> bool:
@@ -1605,10 +1610,162 @@ def _build_site(metal: IAtom, chain, residue, marks, st, bonds, params: _DonorPa
     return ligand_obj
 
 
+def _donor_candidates(metal: IAtom, marks, st, bonds, params: _DonorParams) -> list:
+    """
+    The marks of the atoms that may become donors of the metal: the non-metal atoms inside
+    the donor shell and, with CIF bonds, the atoms of the metal's own residue prescribed by
+    the monomer file, at any distance. With CIF bonds, the other atoms of that residue and
+    all symmetry images are never donors, so they are not candidates either.
+
+    Args:
+        metal (IAtom): The metal atom.
+        marks (list): The neighbour marks of the metal.
+        st (gemmi.Structure): The structure.
+        bonds (dict): Metal-ligand bonds from the monomer file; empty when not given.
+        params (_DonorParams): The donor-search parameters.
+
+    Returns:
+        list: The candidate marks.
+    """
+    metal_bonds = set(bonds.get(metal.atom.name, []))
+    candidates = []
+    for mark in marks:
+        cra = mark.to_cra(st[0])
+        if cra.atom.element.is_metal:
+            continue
+
+        if bonds:
+            if mark.image_idx != 0:
+                continue
+            if same_residue(cra, metal):
+                if cra.atom.name in metal_bonds:
+                    candidates.append(mark)
+                continue
+
+        # Distances go through Atom: mark.pos may be in another crystal frame.
+        l = Atom(cra.atom, cra.residue, cra.chain, mark, st, metal.atom)
+        dist, bond_length = distance(metal, l), _bond_length(metal, l)
+        if (
+            dist <= bond_length * params.scale
+            if params.simple
+            else dist < bond_length * params.alpha
+        ):
+            candidates.append(mark)
+    return candidates
+
+
+def _collapse_sites(sites: list, letters: tuple, metal_occupancy: float) -> list:
+    """
+    Merges the conformer sites of one metal that have the same donors. A merged site has
+    the letters of its members and the sum of their weights. When one site covers every
+    planned letter, the donors do not depend on the conformer: the site is unsplit.
+
+    Args:
+        sites (list): The conformer sites, one letter each.
+        letters (tuple): All the letters the metal was split into.
+        metal_occupancy (float): The occupancy of the metal, the weight of an unsplit site.
+
+    Returns:
+        list: The distinct sites, in letter order.
+    """
+    groups = {}
+    for site in sites:
+        key = frozenset(donor_key(l) for l in site.all_ligands)
+        groups.setdefault(key, []).append(site)
+
+    collapsed = []
+    for group in groups.values():
+        site = group[0]
+        weight = sum(s.conformer_weight for s in group)
+        site.conformers = [letter for s in group for letter in s.conformers]
+        site.conformer_weight = weight
+        if site.conformers == tuple(letters):
+            site.conformers = ()
+            site.conformer_weight = metal_occupancy
+        collapsed.append(site)
+    return collapsed
+
+
+def _build_sites(
+    metal: IAtom, chain, residue, marks, ns, max_dist, st, bonds, params: _DonorParams
+) -> list:
+    """
+    Builds the sites of one metal atom. With --conformers auto, a metal without its own
+    altloc gets one site per distinct altloc conformer of its donor candidates; otherwise
+    it gets a single site built from all its marks.
+
+    Args:
+        metal (IAtom): The metal atom.
+        chain (gemmi.Chain): The chain of the metal.
+        residue (gemmi.Residue): The residue of the metal.
+        marks (list): The neighbour marks of the metal.
+        ns (gemmi.NeighborSearch): The neighbour search of the model.
+        max_dist (float): The radius of the neighbour search.
+        st (gemmi.Structure): The structure.
+        bonds (dict): Metal-ligand bonds from the monomer file; empty when not given.
+        params (_DonorParams): The donor-search parameters.
+
+    Returns:
+        list: The sites of the metal.
+
+    Raises:
+        CifConsistencyError: When no conformer matches the monomer file bonds.
+    """
+    plan = ConformerPlan()
+    if Config().conformers == "auto" and not altloc_code(metal):
+        # a metal without altloc sees every altloc, so marks hold all copies
+        plan = plan_conformers(
+            _donor_candidates(metal, marks, st, bonds, params), marks, st[0]
+        )
+
+    if not plan.letters or plan.inconsistent:
+        site = _build_site(metal, chain, residue, marks, st, bonds, params)
+        if plan.inconsistent:
+            site.conformer_flags = (INCONSISTENT_LETTERS,)
+            Logger().warning(
+                f"{site}: the altloc labels {', '.join(plan.letters)} of the neighbours are not consistent; the site is not split"
+            )
+        return [site]
+
+    sites, errors = [], []
+    for letter in plan.letters:
+        # atoms without altloc and those of this conformer
+        letter_marks = ns.find_atoms(
+            metal.atom.pos, letter, min_dist=0.1, radius=max_dist
+        )
+        try:
+            site = _build_site(metal, chain, residue, letter_marks, st, bonds, params)
+        except CifConsistencyError as exc:
+            Logger().warning(f"Conformer {letter} is skipped. {exc}")
+            errors.append(exc)
+            continue
+        site.conformers = (letter,)
+        site.conformer_weight = plan.weights[letter]
+        sites.append(site)
+
+    if not sites:
+        raise errors[0]
+    return _collapse_sites(sites, plan.letters, metal.atom.occ)
+
+
+def _site_rank(site: Ligand) -> tuple:
+    """The sort key for choosing between the sites of one metal position."""
+    return site_rank(
+        site.conformer_weight, site.mean_occ(), site.mean_b(), site.conformers
+    )
+
+
 def _select_best(structures: list) -> list:
     """
-    Keeps one site per metal name: the highest mean occupancy, then the lowest mean B.
+    Keeps one site per metal name. Within one metal position, the conformer site with the
+    highest weight wins; between the residues, the winner with the highest mean occupancy,
+    then the lowest mean B.
     """
+    positions = {}
+    for structure in structures:
+        positions.setdefault(metal_position(structure), []).append(structure)
+    structures = [min(sites, key=_site_rank) for sites in positions.values()]
+
     best_structures = []
     metals = np.unique([structure.metal.atom.name for structure in structures]).tolist()
 
@@ -1656,7 +1813,9 @@ def get_ligands(
         metal = Atom(atom, residue, chain, None, st)
         marks = ns.find_neighbors(atom, min_dist=0.1, max_dist=max_dist)
         _register_metal_bonds(metal, marks, st, metal_metal_bonds, metal_metals, params)
-        structures.append(_build_site(metal, chain, residue, marks, st, bonds, params))
+        structures.extend(
+            _build_sites(metal, chain, residue, marks, ns, max_dist, st, bonds, params)
+        )
 
     if only_best:
         structures = _select_best(structures)

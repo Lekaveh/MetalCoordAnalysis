@@ -42,7 +42,7 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
 
 ### Usage
 - **Metal Coordination Analysis**: 
-    - metalCoord [--no-progress] stats -p <PDB_CODE|PDB_FILE> -o OUTPUT_JSON_FILE [-l <LIGAND_CODE> ] [-d <DISTANCE_THRESHOLD>] [-t <PROCRUSTES_DISTANCE_THRESHOLD>] [-m <MINIMUM_SAMPLE_SIZE>] [--ideal_angles] [-s] [--save] [--use-pdb] [-c <MAXIMUM_COORDINATION_NUMBER>] [--cl <PREDEFINED_CLASS>] [--debug] [--debug-level <summary|detailed|max>] [--debug-output <DEBUG_OUTPUT>]
+    - metalCoord [--no-progress] stats -p <PDB_CODE|PDB_FILE> -o OUTPUT_JSON_FILE [-l <LIGAND_CODE> ] [-d <DISTANCE_THRESHOLD>] [-t <PROCRUSTES_DISTANCE_THRESHOLD>] [-m <MINIMUM_SAMPLE_SIZE>] [--ideal_angles] [-s] [--conformers <off|auto>] [--save] [--use-pdb] [-c <MAXIMUM_COORDINATION_NUMBER>] [--cl <PREDEFINED_CLASS>] [--debug] [--debug-level <summary|detailed|max>] [--debug-output <DEBUG_OUTPUT>]
         - -l, --ligand: Ligand code. If not specified, all metal-containing ligands will be analyzed.
         - -o, --output: Output JSON file.
         - -p, --pdb: PDB code or PDB file.
@@ -52,6 +52,7 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
         - -x, --max_size: Maximum sample size for statistics (default: 2000).
         - --ideal-angles: Provide only ideal angles.
         - -s, --simple: Simple distance-based filtering.
+        - --conformers: `off` (default) keeps all altloc conformers in one metal site; `auto` builds one site per conformer. A site whose altloc letters contradict each other is not split and gets the flag `inconsistent-letters` in the JSON.
         - --save: Save COD files used in statistics.
         - --use-pdb Use COD structures based on pdb coordinates.
         - -c, --coordination: Defines maximum coordination number.
@@ -62,7 +63,7 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
         - --debug-output: Optional debug output override. For a single output, use file or directory. For multi-ligand stats, this must be a directory.
         - --no-progress: Do not show progress bars
 - **Ligand Update**: 
-    - metalCoord [--no-progress] update -i <INPUT_CIF_FILE> -o <OUTPUT_CIF_FILE> [-p <PDB_CODE|PDB_FILE>] [-d <DISTANCE_THRESHOLD>] [-t <PROCRUSTES_DISTANCE_THRESHOLD>] [-m <MINIMUM_SAMPLE_SIZE>] [--ideal_angles] [-s] [--save] [--use-pdb] [-c <MAXIMUM_COORDINATION_NUMBER>] [--cif] [--cl <PREDEFINED_CLASS>] [--debug] [--debug-level <summary|detailed|max>] [--debug-output <DEBUG_OUTPUT>]
+    - metalCoord [--no-progress] update -i <INPUT_CIF_FILE> -o <OUTPUT_CIF_FILE> [-p <PDB_CODE|PDB_FILE>] [-d <DISTANCE_THRESHOLD>] [-t <PROCRUSTES_DISTANCE_THRESHOLD>] [-m <MINIMUM_SAMPLE_SIZE>] [--ideal_angles] [-s] [--conformers <off|auto>] [--save] [--use-pdb] [-c <MAXIMUM_COORDINATION_NUMBER>] [--cif] [--cl <PREDEFINED_CLASS>] [--debug] [--debug-level <summary|detailed|max>] [--debug-output <DEBUG_OUTPUT>]
         - -i, --input: CIF file.
         - -o, --output: Output CIF file.
         - -p, --pdb: PDB code or PDB file.
@@ -72,6 +73,7 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
         - -x, --max_size: Maximum sample size for statistics (default: 2000).
         - --ideal-angles: Provide only ideal angles.
         - -s, --simple: Simple distance-based filtering.
+        - --conformers: `off` (default) keeps all altloc conformers in one metal site; `auto` builds one site per conformer. A site whose altloc letters contradict each other is not split and gets the flag `inconsistent-letters` in the JSON.
         - --use-pdb Use COD structures based on pdb coordinates.
         - -c, --coordination: Defines maximum coordination number.
         - --cif: Read coordinates from mmCIF file
@@ -168,6 +170,7 @@ Minimal structure:
     "coordination": 1000,
     "ideal_angles": false,
     "simple": false,
+    "conformers": "off",
     "save": false,
     "use_pdb": false,
     "cl": null,

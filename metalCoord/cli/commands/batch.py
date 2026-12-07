@@ -37,6 +37,7 @@ COMMON_OPTION_KEYS = {
     "coordination",
     "ideal_angles",
     "simple",
+    "conformers",
     "save",
     "use_pdb",
     "cl",
@@ -69,6 +70,7 @@ STATS_DEFAULTS = {
     "coordination": 1000,
     "ideal_angles": False,
     "simple": False,
+    "conformers": "off",
     "save": False,
     "use_pdb": False,
     "cl": None,
@@ -87,6 +89,7 @@ UPDATE_DEFAULTS = {
     "coordination": 1000,
     "ideal_angles": False,
     "simple": False,
+    "conformers": "off",
     "save": False,
     "use_pdb": False,
     "cl": None,
@@ -185,6 +188,12 @@ def _validate_boolean(name: str, value: Any, context: str) -> bool:
     return value
 
 
+def _validate_conformers(value: Any, context: str) -> str:
+    if value not in ("off", "auto"):
+        raise BatchConfigError(f"{context}.conformers must be one of: off, auto.")
+    return str(value)
+
+
 def _validate_debug_level(value: Any, context: str) -> str:
     if value not in {"summary", "detailed", "max"}:
         raise BatchConfigError(f"{context}.debug_level must be one of: summary, detailed, max.")
@@ -201,6 +210,7 @@ def _validate_effective_common(values: dict[str, Any], context: str) -> dict[str
     values["coordination"] = _validate_coordination(values["coordination"], context)
     values["ideal_angles"] = _validate_boolean("ideal_angles", values["ideal_angles"], context)
     values["simple"] = _validate_boolean("simple", values["simple"], context)
+    values["conformers"] = _validate_conformers(values["conformers"], context)
     values["save"] = _validate_boolean("save", values["save"], context)
     values["use_pdb"] = _validate_boolean("use_pdb", values["use_pdb"], context)
     values["debug"] = _validate_boolean("debug", values["debug"], context)
@@ -243,6 +253,7 @@ def _build_stats_args(options: dict[str, Any]) -> argparse.Namespace:
         max_size=options["max_size"],
         ideal_angles=options["ideal_angles"],
         simple=options["simple"],
+        conformers=options["conformers"],
         save=options["save"],
         use_pdb=options["use_pdb"],
         coordination=options["coordination"],
@@ -265,6 +276,7 @@ def _build_update_args(options: dict[str, Any]) -> argparse.Namespace:
         max_size=options["max_size"],
         ideal_angles=options["ideal_angles"],
         simple=options["simple"],
+        conformers=options["conformers"],
         save=options["save"],
         use_pdb=options["use_pdb"],
         coordination=options["coordination"],

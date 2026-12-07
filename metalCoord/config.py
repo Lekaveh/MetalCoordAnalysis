@@ -8,6 +8,7 @@ class Config:
         distance_threshold (float): The distance threshold for MetalCoordAnalysis.
         procrustes_threshold (float): The procrustes threshold for MetalCoordAnalysis.
         min_sample_size (int): The minimum sample size for MetalCoordAnalysis.
+        conformers (str): "auto" splits metal sites by altloc conformer, "off" does not.
     """
 
     _instance = None
@@ -28,6 +29,7 @@ class Config:
         self.min_sample_size = 30
         self.max_sample_size = None
         self.simple = False
+        self.conformers = "off"
         self.save = False
         self.ideal_angles = False
         self.use_pdb = False
