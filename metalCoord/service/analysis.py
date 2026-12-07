@@ -293,6 +293,22 @@ def bond_exist(bonds, atom1, atom2):
     return False
 
 
+def _cod_site_folder(metal_stats) -> str:
+    """
+    Folder of one metal site: <residue>/<chain>/<sequence>/<metal>.
+
+    The insertion code is added to the sequence (404C) and the conformer letters to the
+    metal (MG_A, FE_A+C), so that sites of one metal position do not share a folder.
+    """
+    sequence = str(metal_stats.sequence)
+    if metal_stats.insertion_code != ".":
+        sequence += metal_stats.insertion_code
+    metal = metal_stats.metal
+    if metal_stats.conformers:
+        metal += "_" + "+".join(metal_stats.conformers)
+    return os.path.join(metal_stats.residue, metal_stats.chain, sequence, metal)
+
+
 def save_cods(pdb_stats: PdbStats, path: str):
     """
     Save COD files for ligands in the given PdbStats object.
@@ -311,10 +327,7 @@ def save_cods(pdb_stats: PdbStats, path: str):
             for ligand_stats in metal_stats.ligands:
                 output_folder = os.path.join(
                     output,
-                    metal_stats.residue,
-                    metal_stats.chain,
-                    str(metal_stats.sequence),
-                    metal_stats.metal,
+                    _cod_site_folder(metal_stats),
                     ligand_stats.clazz,
                 )
                 Path(output_folder).mkdir(exist_ok=True, parents=True)
