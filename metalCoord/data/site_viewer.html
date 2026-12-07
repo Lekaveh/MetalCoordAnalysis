@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@@TITLE@@ metal sites</title>
+<style>
+:root { color-scheme: dark; --bg:#14181b; --panel:#1c2125; --line:#333b41; --text:#e6eaec; --muted:#9ba7ae;
+  --accent:#ffb638; --on-accent:#221600; --hover:#283036; --warn:#ffb638; --bad:#ff7d6e; }
+:root.light { color-scheme: light; --bg:#fbfcfc; --panel:#eff2f3; --line:#cbd3d7; --text:#1b2226; --muted:#56646c;
+  --accent:#9a5200; --on-accent:#fff; --hover:#dfe5e8; --warn:#8a4b00; --bad:#b3261e; }
+* { box-sizing:border-box; }
+html, body { height:100%; margin:0; }
+body { display:grid; grid-template-columns:230px minmax(0,1fr) 370px; background:var(--bg); color:var(--text);
+  font:14px/1.4 system-ui, "Segoe UI", sans-serif; overflow:hidden; }
+aside { background:var(--panel); overflow:auto; min-height:0; }
+#left { border-right:1px solid var(--line); } #right { border-left:1px solid var(--line); padding:14px; }
+h1 { font-size:17px; margin:14px 14px 8px; overflow-wrap:anywhere; } h2 { font-size:16px; margin:0 0 6px; }
+h3 { font-size:13px; margin:18px 0 4px; }
+button, select { font:inherit; color:inherit; background:transparent; border:1px solid var(--line); border-radius:5px;
+  padding:4px 9px; cursor:pointer; }
+select { background:var(--panel); }
+button:hover { background:var(--hover); }
+button[aria-pressed=true], button[aria-current=true] { background:var(--accent); color:var(--on-accent); border-color:var(--accent); }
+:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+#sites button { display:block; width:100%; text-align:left; border:0; border-radius:0; padding:7px 14px; }
+#sites small { display:block; color:var(--muted); } #sites button[aria-current=true] small { color:inherit; }
+main { display:flex; flex-direction:column; min-width:0; min-height:0; }
+#bar { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; padding:8px 10px; border-bottom:1px solid var(--line);
+  background:var(--panel); }
+#bar > div { display:flex; gap:4px; align-items:center; } #bar label { display:flex; gap:5px; align-items:center; }
+#view { position:relative; flex:1; min-height:0; overflow:hidden; }
+canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+#over { touch-action:none; cursor:grab; } #over.atom { cursor:pointer; } #over.drag { cursor:grabbing; }
+#tip { position:absolute; pointer-events:none; background:var(--panel); border:1px solid var(--line); border-radius:5px;
+  padding:5px 9px; white-space:nowrap; } #tip small { color:var(--muted); display:block; }
+#hint { padding:6px 10px; border-top:1px solid var(--line); background:var(--panel); color:var(--muted); font-size:13px; }
+#hint b { color:var(--text); font-weight:600; }
+table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:13px; }
+th { color:var(--muted); font-weight:500; text-align:right; padding:3px 4px; border-bottom:1px solid var(--line); }
+td { text-align:right; padding:3px 4px; vertical-align:top; } th, td + td { white-space:nowrap; } th:first-child, td:first-child { text-align:left; padding-left:0; }
+tbody tr:hover { background:var(--hover); }
+td button { border:0; padding:0; text-align:left; border-radius:2px; } td button:hover { text-decoration:underline; background:none; }
+.warn { color:var(--warn); font-weight:600; } .bad { color:var(--bad); font-weight:600; }
+dl { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:8px 0; } dt { color:var(--muted); }
+dd { margin:0; overflow-wrap:anywhere; } p { margin:6px 0; } .muted { color:var(--muted); }
+.row { display:flex; gap:5px; flex-wrap:wrap; margin:6px 0; } [hidden] { display:none !important; }
+@media (max-width:1000px) { body { grid-template-columns:170px minmax(0,1fr); grid-template-rows:minmax(0,3fr) minmax(0,2fr); }
+  #right { grid-column:1/-1; border-left:0; border-top:1px solid var(--line); } }
+@media (max-width:600px) { body { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,3fr) minmax(0,2fr); }
+  #left { border:0; max-height:110px; } h1 { margin:8px 14px 4px; } }
+</style>
+</head>
+<body>
+<aside id="left"><h1>@@TITLE@@</h1><nav id="sites" aria-label="Metal sites"></nav></aside>
+<main>
+  <div id="bar">
+    <div id="modes" role="group" aria-label="Click action">
+      <button data-mode="1" title="Click an atom to show or hide its name (N)">Name</button>
+      <button data-mode="2" title="Click 2 atoms (D)">Distance</button>
+      <button data-mode="3" title="Click 3 atoms, the vertex is the second one (A)">Angle</button>
+      <button data-mode="4" title="Click 4 atoms (T)">Torsion</button>
+    </div>
+    <label>Surroundings <select id="radius"><option value="0">ligands only</option><option value="5">5 Å</option>
+      <option value="8">8 Å</option><option value="12">12 Å</option><option value="1e9">whole model</option></select></label>
+    <label><input type="checkbox" id="o-poly" checked>Polyhedron</label>
+    <label><input type="checkbox" id="o-label" checked>Ligand names</label>
+    <label><input type="checkbox" id="o-alt">All conformers</label>
+    <label><input type="checkbox" id="o-h">Hydrogens</label>
+    <div><button id="reset" title="Reset the view (R)">Reset view</button><button id="png">Save image</button>
+      <button id="theme" title="Light or dark background (B)">Background</button></div>
+  </div>
+  <div id="view"><canvas id="gl"></canvas><canvas id="over" aria-label="3D view of the metal sites"></canvas><div id="tip" hidden></div></div>
+  <div id="hint" aria-live="polite"></div>
+</main>
+<aside id="right"><section id="info"></section><section><h3>Measurements</h3><div id="meas"></div></section></aside>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]], dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const norm = a => Math.sqrt(dot(a, a)), unit = a => { const n = norm(a) || 1; return a.map(x => x/n); };
+const rgb = hex => [0, 2, 4].map(i => parseInt(hex.substr(i, 2), 16)/255);
+const mean = ps => [0, 1, 2].map(i => ps.reduce((s, p) => s + p[i], 0)/ps.length);
+
+// ---------- model ----------
+const elements = D.elements.map(e => ({symbol:e[0], colour:e[1] && rgb(e[1]), r:e[2], metal:!!e[3]}));
+const residues = D.residues.map(r => ({chain:r[0], name:r[1], seq:r[2], op:r[3], atoms:[]}));
+const atoms = D.atoms.map((a, i) => {
+  const atom = {i, name:a[0], el:elements[a[1]], res:residues[a[2]], alt:a[3], p:[a[4], a[5], a[6]], occ:a[7], b:a[8], bonds:[]};
+  atom.res.atoms.push(atom);
+  return atom;
+});
+const modelAtoms = atoms.slice();
+const centroids = new Map();
+function resolve(ref) {  // atom index, or a centroid which becomes a pseudo-atom
+  if (typeof ref === "number") return atoms[ref];
+  const key = ref.name + ":" + ref.members.slice().sort((a, b) => a-b).join();
+  if (!centroids.has(key)) {
+    const members = ref.members.map(i => atoms[i]);
+    const c = {i:atoms.length, name:ref.name, members, el:{symbol:"centroid", colour:rgb("ffffff"), r:0}, res:members[0].res,
+      alt:members[0].alt, p:mean(members.map(m => m.p)), bonds:[]};
+    atoms.push(c); centroids.set(key, c);
+  }
+  return centroids.get(key);
+}
+const sites = D.sites.map(s => {
+  const site = {metal:atoms[s.metal], conformers:s.conformers, weight:s.weight, cls:0};
+  site.classes = s.classes.map(c => {
+    const distances = c.distances.map(d => ({atoms:[site.metal, resolve(d[0])], values:d[1], stds:d[2]}));
+    const vertices = [...new Set(distances.map(d => d.atoms[1]))];
+    return {...c, distances, vertices, donors:[...new Set(vertices.flatMap(v => v.members || [v]))],
+      angles:c.angles.map(a => ({atoms:[resolve(a[0]), site.metal, resolve(a[1])], values:[a[2]], stds:[a[3]]}))};
+  });
+  return site;
+});
+const classOf = s => s.classes[s.cls] || {name:"", distances:[], angles:[], vertices:[], donors:[]};
+const metals = new Set(sites.map(s => s.metal));
+const isWater = r => ["HOH", "DOD", "WAT"].includes(r.name);
+(function findBonds() {  // covalent bonds from distances; bonds of metals come from the MetalCoord records
+  const grid = new Map(), size = 2.8, key = (x, y, z) => x + "," + y + "," + z;
+  for (const a of modelAtoms) {
+    if (a.el.metal || metals.has(a)) continue;
+    const [x, y, z] = a.p.map(v => Math.floor(v/size));
+    for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (let k = -1; k < 2; k++)
+      for (const b of grid.get(key(x+i, y+j, z+k)) || []) {
+        if (a.res.op !== b.res.op || (a.alt && b.alt && a.alt !== b.alt) || (a.el.symbol === "H" && b.el.symbol === "H")) continue;
+        if (a.res !== b.res && (isWater(a.res) || isWater(b.res))) continue;  // close waters with partial occupancies
+        const d = norm(sub(a.p, b.p));
+        if (d > 0.4 && d < Math.min(a.el.r + b.el.r + 0.3, size)) { a.bonds.push(b); b.bonds.push(a); }
+      }
+    const k = key(x, y, z);
+    if (grid.has(k)) grid.get(k).push(a); else grid.set(k, [a]);
+  }
+})();
+const trace = [];  // pairs of consecutive CA or P atoms
+for (let i = 0, last = null; i < residues.length; i++) {
+  const r = residues[i];
+  if (r.op) break;
+  const a = r.atoms.find(x => (x.name === "CA" && x.el.symbol === "C") || x.name === "P");
+  if (a && last && last.res.chain === r.chain && last.name === a.name && norm(sub(a.p, last.p)) < (a.name === "P" ? 8 : 4.3)) trace.push([last, a]);
+  last = a || null;
+}
+const chainNames = [...new Set(residues.map(r => r.chain))];
+const chainColour = c => { const h = (205 + chainNames.indexOf(c)*137.5) % 360, f = n => { const k = (n + h/30) % 12;
+  return 0.55 - 0.16*Math.max(-1, Math.min(k-3, 9-k, 1)); }; return [f(0), f(8), f(4)]; };
+const resName = r => `${r.chain}/${r.name} ${r.seq}`;
+const atomName = a => a.members ? `${a.name} (${resName(a.res)} ${a.members.map(m => m.name).join("+")})`
+  : `${resName(a.res)}/${a.name}${a.alt ? "." + a.alt : ""}${a.res.op ? " *" : ""}`;
+const shortName = a => `${a.res.name} ${a.res.seq} ${a.name}${a.alt ? "." + a.alt : ""}${a.res.op ? " *" : ""}`;
+
+// ---------- state ----------
+const S = {site:null, mode:1, radius:5, poly:true, label:true, alt:false, h:false, light:false,
+  R:[1,0,0, 0,1,0, 0,0,1], c:[0,0,0], s:30, depth:50, picked:[], named:new Set(), meas:[], hover:null, hl:null};
+let drawn = new Map();  // visible atoms -> radius
+const shownSites = () => S.site ? [S.site] : sites;
+const measure = as => {
+  const p = as.map(a => a.p), deg = 180/Math.PI;
+  if (p.length === 2) return norm(sub(p[0], p[1]));
+  if (p.length === 3) return Math.acos(Math.max(-1, Math.min(1, dot(unit(sub(p[0], p[1])), unit(sub(p[2], p[1]))))))*deg;
+  const b1 = sub(p[1], p[0]), b2 = sub(p[2], p[1]), b3 = sub(p[3], p[2]), n1 = cross(b1, b2), n2 = cross(b2, b3);
+  return Math.atan2(dot(cross(n1, n2), unit(b2)), dot(n1, n2))*deg;
+};
+const format = (as, v) => as.length === 2 ? v.toFixed(2) + " Å" : v.toFixed(1) + "°";
+function compare(rec) {  // model value against the closest target
+  const value = measure(rec.atoms);
+  let k = 0;
+  rec.values.forEach((t, i) => { if (Math.abs(t - value) < Math.abs(rec.values[k] - value)) k = i; });
+  return {value, target:rec.values[k], std:rec.stds[k], z:rec.stds[k] > 0 ? (value - rec.values[k])/rec.stds[k] : null};
+}
+const sameAtoms = (a, b) => a.length === b.length && (a.every((x, i) => x === b[i]) || a.every((x, i) => x === b[b.length-1-i]));
+function targetOf(as) {
+  for (const s of S.site ? [S.site, ...sites] : sites) {
+    const rec = [...classOf(s).distances, ...classOf(s).angles].find(r => sameAtoms(r.atoms, as));
+    if (rec) return compare(rec);
+  }
+  return null;
+}
+
+// ---------- WebGL ----------
+const glc = $("gl"), over = $("over"), ctx = over.getContext("2d");
+const gl = glc.getContext("webgl2", {antialias:true, alpha:false});
+const HEAD = `#version 300 es
+precision highp float;
+uniform mat3 uR; uniform vec3 uC, uBg; uniform vec2 uS; uniform float uD, uF;
+`;
+const FOG = `out vec4 o;
+vec3 shade(vec3 c, vec3 n, float z) {
+  float l = 0.42 + 0.58*max(dot(n, normalize(vec3(-0.35, 0.5, 0.8))), 0.0);
+  float s = pow(max(dot(n, normalize(vec3(-0.2, 0.3, 1.0))), 0.0), 40.0)*0.22;
+  return mix(c*l + s, uBg, clamp(-z/uF, 0.0, 1.0)*0.75);
+}
+`;
+const PROGRAMS = {
+  sphere:[`layout(location=0) in vec2 q; layout(location=1) in vec3 p; layout(location=2) in float r; layout(location=3) in vec3 c;
+out vec2 vq; out vec3 vc; out float vz, vr;
+void main() { vec3 v = uR*(p - uC); vq = q*1.08; vc = c; vz = v.z; vr = r; gl_Position = vec4((v.xy + vq*r)*uS, 0.0, 1.0); }`,
+  FOG + `in vec2 vq; in vec3 vc; in float vz, vr;
+void main() { float d = length(vq), w = fwidth(d), a = 1.0 - smoothstep(1.0 - w, 1.0, d); if (a <= 0.0) discard;
+  vec3 n = vec3(vq, sqrt(max(0.0, 1.0 - d*d))); float z = vz + n.z*vr;
+  gl_FragDepth = clamp(0.5 - 0.5*z/uD, 0.0, 1.0); o = vec4(shade(vc, n, z), a); }`],
+  stick:[`layout(location=0) in vec2 q; layout(location=1) in vec3 a; layout(location=2) in vec3 b; layout(location=3) in float r;
+layout(location=4) in vec3 c1; layout(location=5) in vec3 c2; out vec3 vn, va, vb; out float vt, vz;
+void main() { vec3 A = uR*(a - uC), B = uR*(b - uC), d = normalize(B - A);
+  vec3 u = normalize(cross(d, abs(d.z) < 0.9 ? vec3(0,0,1) : vec3(1,0,0))), w = cross(d, u);
+  vn = cos(q.x)*u + sin(q.x)*w; vec3 v = mix(A, B, q.y) + vn*r; va = c1; vb = c2; vt = q.y; vz = v.z;
+  gl_Position = vec4(v.xy*uS, -v.z/uD, 1.0); }`,
+  FOG + `in vec3 vn, va, vb; in float vt, vz;
+void main() { gl_FragDepth = clamp(0.5 - 0.5*vz/uD, 0.0, 1.0); o = vec4(shade(vt < 0.5 ? va : vb, normalize(vn), vz), 1.0); }`],
+  face:[`layout(location=0) in vec3 p; layout(location=1) in vec4 c; out vec4 vc;
+void main() { vec3 v = uR*(p - uC); vc = c; gl_Position = vec4(v.xy*uS, -v.z/uD, 1.0); }`,
+  `in vec4 vc; out vec4 o; void main() { o = vc; }`],
+};
+const G = {};
+function initGL() {
+  const shader = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, HEAD + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  const layout = (name, base, sizes) => {
+    const prog = gl.createProgram();
+    gl.attachShader(prog, shader(gl.VERTEX_SHADER, PROGRAMS[name][0])); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, PROGRAMS[name][1]));
+    gl.linkProgram(prog);
+    const u = {}; for (const n of ["uR", "uC", "uBg", "uS", "uD", "uF"]) u[n] = gl.getUniformLocation(prog, n);
+    const vao = gl.createVertexArray(), buf = gl.createBuffer();
+    gl.bindVertexArray(vao);
+    let loc = 0;
+    if (base) { gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(base), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); loc = 1; }
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    const stride = sizes.reduce((a, b) => a + b, 0);
+    let offset = 0;
+    for (const n of sizes) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, stride*4, offset*4);
+      if (base) gl.vertexAttribDivisor(loc, 1); loc++; offset += n; }
+    G[name] = {prog, u, vao, buf, stride, n:0, verts:base ? base.length/2 : 0};
+  };
+  const tube = [], N = 14;
+  for (let i = 0; i < N; i++) { const a = 2*Math.PI*i/N, b = 2*Math.PI*(i+1)/N; tube.push(a,0, b,0, a,1, a,1, b,0, b,1); }
+  layout("sphere", [-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1], [3, 1, 3]);
+  layout("stick", tube, [3, 3, 1, 3, 3]);
+  layout("face", null, [3, 4]);
+}
+function upload(name, data) {
+  const g = G[name]; g.n = data.length/g.stride;
+  gl.bindBuffer(gl.ARRAY_BUFFER, g.buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.DYNAMIC_DRAW);
+}
+function hull(ps) {  // outer triangles of a few points
+  const out = [];
+  for (let i = 0; i < ps.length; i++) for (let j = i+1; j < ps.length; j++) for (let k = j+1; k < ps.length; k++) {
+    const n = unit(cross(sub(ps[j], ps[i]), sub(ps[k], ps[i])));
+    let up = 0, down = 0;
+    ps.forEach((p, m) => { if (m !== i && m !== j && m !== k) { const d = dot(n, sub(p, ps[i])); if (d > 1e-3) up++; else if (d < -1e-3) down++; } });
+    if (!up || !down) out.push([ps[i], ps[j], ps[k]]);
+  }
+  return out;
+}
+const carbon = () => S.light ? [0.42, 0.46, 0.49] : [0.70, 0.74, 0.76];
+const background = () => S.light ? rgb("fbfcfc") : rgb("14181b");
+
+function rebuild() {  // geometry of everything visible
+  const spheres = [], sticks = [], faces = [], show = new Map();
+  drawn = new Map();
+  const donors = new Set(shownSites().flatMap(s => classOf(s).donors)), centres = shownSites().map(s => s.metal);
+  const donorRes = new Set([...donors].map(a => a.res)), envRes = new Set();
+  for (const r of residues) {
+    if (donorRes.has(r) || r.op) continue;
+    if (S.radius > 1e8 || (S.radius > 0 && r.atoms.some(a => centres.some(m => norm(sub(a.p, m.p)) < S.radius)))) envRes.add(r);
+  }
+  for (const m of centres) if (!envRes.has(m.res)) envRes.add(m.res);
+  const alts = new Set(shownSites().flatMap(s => [...s.conformers, s.metal.alt, ...classOf(s).donors.map(a => a.alt)]).filter(Boolean));
+  const visible = a => {
+    if (donors.has(a) || centres.includes(a)) return true;
+    if (a.el.symbol === "H" && !S.h) return false;
+    if (!a.alt || S.alt) return true;
+    const own = [...new Set(a.res.atoms.map(x => x.alt).filter(Boolean))];
+    const wanted = own.filter(x => alts.has(x));
+    return wanted.length ? wanted.includes(a.alt) : a.alt === own[0];
+  };
+  const bg = background(), col = (a, dim) => { const c = a.el.colour || carbon(); return dim ? c.map((x, i) => 0.6*x + 0.4*bg[i]) : c; };
+  for (const [set, main] of [[donorRes, true], [envRes, false]]) for (const r of set) for (const a of r.atoms) if (visible(a)) show.set(a, main);
+  for (const [a, main] of show) {
+    const r = centres.includes(a) ? (S.site ? 0.55 : 0.9) : a.el.metal ? 0.45 : donors.has(a) ? 0.32 : main ? 0.2 : a.bonds.length ? 0.07 : 0.16;
+    drawn.set(a, r); spheres.push(...a.p, r, ...col(a, !main && !a.el.metal));
+    for (const b of a.bonds) if (b.i > a.i && show.has(b)) {
+      const both = main && show.get(b);
+      sticks.push(...a.p, ...b.p, both ? 0.11 : 0.05, ...col(a, !both), ...col(b, !both));
+    }
+  }
+  if (!S.site) for (const [a, b] of trace) {
+    sticks.push(...a.p, ...b.p, 0.22, ...chainColour(a.res.chain), ...chainColour(b.res.chain));
+    for (const x of [a, b]) if ((drawn.get(x) || 0) < 0.22) { drawn.set(x, 0.22); spheres.push(...x.p, 0.22, ...chainColour(x.res.chain)); }
+  }
+  for (const s of shownSites()) {
+    const c = classOf(s), mc = s.metal.el.colour || carbon();
+    const dashes = (p, q, r, colour) => { const v = sub(q, p), n = Math.max(3, Math.round(norm(v)/0.28));
+      for (let i = 0; i < n; i++) { const at = t => p.map((x, k) => x + v[k]*t);
+        sticks.push(...at((i+0.2)/n), ...at((i+0.8)/n), r, ...colour, ...colour); } };
+    for (const v of c.vertices) {
+      dashes(s.metal.p, v.p, 0.055, mc);
+      if (v.members) { drawn.set(v, 0.14); spheres.push(...v.p, 0.14, ...(S.light ? [0.2,0.2,0.2] : [1,1,1]));
+        for (const m of v.members) dashes(v.p, m.p, 0.03, mc); }
+    }
+    if (S.poly && c.vertices.length > 2) for (const t of hull(c.vertices.map(v => v.p))) for (const p of t) faces.push(...p, ...mc, 0.16);
+  }
+  upload("sphere", spheres); upload("stick", sticks); upload("face", faces);
+  setDepth(); draw();
+}
+function setDepth() { let d = 5; for (const a of drawn.keys()) d = Math.max(d, norm(sub(a.p, S.c))); S.depth = d + 2; }
+
+const rotate = p => { const v = sub(p, S.c), R = S.R;
+  return [R[0]*v[0]+R[1]*v[1]+R[2]*v[2], R[3]*v[0]+R[4]*v[1]+R[5]*v[2], R[6]*v[0]+R[7]*v[1]+R[8]*v[2]]; };
+const project = p => { const v = rotate(p); return [over.clientWidth/2 + v[0]*S.s, over.clientHeight/2 - v[1]*S.s, v[2]]; };
+let queued = false;
+function draw() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; render(); }); } }
+function render() {
+  const w = over.clientWidth, h = over.clientHeight, dpr = Math.min(devicePixelRatio || 1, 2);
+  if (!w || !h) return;
+  for (const c of [glc, over]) if (c.width !== Math.round(w*dpr) || c.height !== Math.round(h*dpr)) { c.width = Math.round(w*dpr); c.height = Math.round(h*dpr); }
+  const bg = background();
+  gl.viewport(0, 0, glc.width, glc.height); gl.clearColor(...bg, 1); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const run = (name, mode) => {
+    const g = G[name]; if (!g.n) return;
+    gl.useProgram(g.prog); gl.bindVertexArray(g.vao);
+    gl.uniformMatrix3fv(g.u.uR, true, S.R); gl.uniform3fv(g.u.uC, S.c); gl.uniform3fv(g.u.uBg, bg);
+    gl.uniform2f(g.u.uS, 2*S.s/w, 2*S.s/h); gl.uniform1f(g.u.uD, S.depth);
+    gl.uniform1f(g.u.uF, Math.max(4, Math.min(S.depth, 0.75*Math.max(w, h)/S.s)));
+    if (g.verts) gl.drawArraysInstanced(mode, 0, g.verts, g.n); else gl.drawArrays(mode, 0, g.n);
+  };
+  run("stick", gl.TRIANGLES);
+  gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); run("sphere", gl.TRIANGLES); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); run("face", gl.TRIANGLES); gl.depthMask(true);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  overlay();
+}
+
+// ---------- labels and measurements over the 3D view ----------
+function overlay() {
+  const css = getComputedStyle(document.documentElement), accent = css.getPropertyValue("--accent"), text = css.getPropertyValue("--text"), bg = css.getPropertyValue("--bg");
+  const placed = [];
+  const label = (str, x, y, colour, size = 13) => {
+    ctx.font = `600 ${size}px system-ui, "Segoe UI", sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const w = ctx.measureText(str).width/2 + 3, hh = size/2 + 2;
+    for (let k = 0; k < 8 && placed.some(b => Math.abs(b[0]-x) < b[2]+w && Math.abs(b[1]-y) < b[3]+hh); k++) y += (k % 2 ? 1 : -1)*(k+1)*(hh+2);
+    placed.push([x, y, w, hh]);
+    ctx.lineJoin = "round"; ctx.lineWidth = 4; ctx.strokeStyle = bg; ctx.strokeText(str, x, y); ctx.fillStyle = colour; ctx.fillText(str, x, y);
+  };
+  const ring = a => { const p = project(a.p); ctx.beginPath(); ctx.arc(p[0], p[1], (drawn.get(a) || 0.15)*S.s + 4, 0, 7); ctx.lineWidth = 2.5; ctx.strokeStyle = accent; ctx.stroke(); };
+  const path = as => { ctx.beginPath(); as.forEach((a, i) => { const p = project(a.p); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+    ctx.lineWidth = 2; ctx.strokeStyle = accent; ctx.stroke(); };
+  const drawMeasure = as => {
+    ctx.setLineDash([6, 4]); path(as); ctx.setLineDash([]);
+    const value = format(as, measure(as));
+    if (as.length === 3) {  // arc in the plane of the angle
+      const [p, v, q] = as.map(a => a.p), u = unit(sub(p, v)), n = cross(cross(u, sub(q, v)), u), w = unit(n);
+      const angle = measure(as)*Math.PI/180, r = 0.4*Math.min(norm(sub(p, v)), norm(sub(q, v)));
+      const at = (t, f = 1) => project(v.map((x, i) => x + f*r*(Math.cos(t)*u[i] + Math.sin(t)*w[i])));
+      ctx.beginPath(); for (let i = 0; i <= 24; i++) { const s = at(angle*i/24); if (i) ctx.lineTo(s[0], s[1]); else ctx.moveTo(s[0], s[1]); } ctx.stroke();
+      const s = at(angle/2, 1.35); label(value, s[0], s[1], accent, 14);
+    } else {
+      const mid = as.length === 2 ? as : as.slice(1, 3), a = project(mid[0].p), b = project(mid[1].p);
+      label(value, (a[0]+b[0])/2, (a[1]+b[1])/2 - 11, accent, 14);
+    }
+  };
+  S.meas.forEach(drawMeasure);
+  if (S.hl && !S.meas.some(m => sameAtoms(m, S.hl))) drawMeasure(S.hl);
+  if (S.hl) S.hl.forEach(ring);
+  if (S.picked.length) { path(S.picked); S.picked.forEach(ring); }
+  if (S.hover) ring(S.hover);
+  const away = (a, m, str, colour) => {  // label on the far side of the atom from the metal
+    const p = project(a.p), q = m ? project(m.p) : [p[0], p[1]+1]; let dx = p[0]-q[0], dy = p[1]-q[1]; const n = Math.hypot(dx, dy) || 1;
+    const r = (drawn.get(a) || 0.1)*S.s + 11; label(str, p[0] + dx/n*(r + 22), p[1] + dy/n*r, colour);
+  };
+  const done = new Set();
+  for (const a of S.named) { done.add(a); away(a, S.site && S.site.metal !== a ? S.site.metal : null, atomName(a), accent); }
+  if (S.label) for (const s of shownSites()) {
+    if (!done.has(s.metal)) { done.add(s.metal); if (S.site) away(s.metal, null, s.metal.name, text);
+      else if (!done.has(shortSite(s))) { done.add(shortSite(s)); away(s.metal, null, shortSite(s), text); } }  // once for all conformers
+    if (S.site) for (const a of new Set([...classOf(s).donors, ...classOf(s).vertices])) if (!done.has(a)) { done.add(a); away(a, s.metal, shortName(a), text); }
+  }
+}
+const shortSite = s => `${s.metal.res.chain} ${s.metal.res.name} ${s.metal.res.seq}${s.metal.name !== s.metal.res.name ? " " + s.metal.name : ""}`;
+
+// ---------- picking and mouse ----------
+function pick(x, y) {
+  let best = null, score = Infinity;
+  for (const [a, r] of drawn) {
+    const p = project(a.p), d = Math.hypot(p[0]-x, p[1]-y), px = r*S.s;
+    if (d > Math.max(px, 7)) continue;
+    // an atom under the cursor wins over an atom nearby, then the one in front
+    const inside = d <= px, value = inside ? -(p[2] + Math.sqrt(r*r - d*d/(S.s*S.s))) : 1e6 + d;
+    if (value < score) { score = value; best = a; }
+  }
+  return best;
+}
+function spin(dx, dy) {
+  const a = dx*0.008, b = dy*0.008, R = S.R, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+  let r = [0, 1, 2].map(i => ca*R[i] + sa*R[6+i]), f = [0, 1, 2].map(i => -sa*R[i] + ca*R[6+i]), u = [R[3], R[4], R[5]];
+  const u2 = u.map((x, i) => cb*x - sb*f[i]);
+  r = unit(r); u = unit(sub(u2, r.map(x => x*dot(r, u2)))); f = cross(r, u);
+  S.R = [...r, ...u, ...f];
+}
+function pan(dx, dy) { S.c = S.c.map((x, i) => x - dx/S.s*S.R[i] + dy/S.s*S.R[3+i]); setDepth(); }
+function zoom(f) { S.s = Math.max(1, Math.min(400, S.s*f)); }
+const pointers = new Map();
+let moved = 0;
+const local = e => { const b = over.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+function setHover(a, x, y) {
+  const tip = $("tip");
+  if (a !== S.hover) { S.hover = a; over.classList.toggle("atom", !!a); draw(); }
+  tip.hidden = !a; if (!a) return;
+  const m = S.site && S.site.metal, lines = [];
+  if (a.members) lines.push("centroid of " + a.members.map(atomName).join(", "));
+  else lines.push(`${a.el.symbol}, occupancy ${a.occ.toFixed(2)}, B ${a.b.toFixed(1)} Å²`);
+  if (a.res.op) lines.push("* symmetry copy " + a.res.op);
+  if (m && m !== a) lines.push(`${measure([a, m]).toFixed(2)} Å from ${atomName(m)}`);
+  tip.replaceChildren(node("strong", {}, atomName(a)), ...lines.map(l => node("small", {}, l)));
+  tip.style.left = Math.max(0, Math.min(x + 16, over.clientWidth - tip.offsetWidth - 6)) + "px";
+  tip.style.top = Math.max(0, Math.min(y + 16, over.clientHeight - tip.offsetHeight - 6)) + "px";
+}
+over.addEventListener("pointerdown", e => { over.setPointerCapture(e.pointerId); pointers.set(e.pointerId, local(e)); if (pointers.size === 1) moved = 0; else moved = 99; });
+over.addEventListener("pointermove", e => {
+  const p = local(e), old = pointers.get(e.pointerId);
+  if (!old) { setHover(pick(...p), ...p); return; }
+  const dx = p[0]-old[0], dy = p[1]-old[1]; moved += Math.abs(dx) + Math.abs(dy);
+  if (pointers.size === 2) {
+    const other = [...pointers].find(([id]) => id !== e.pointerId)[1];
+    zoom(Math.hypot(p[0]-other[0], p[1]-other[1])/(Math.hypot(old[0]-other[0], old[1]-other[1]) || 1)); pan(dx/2, dy/2);
+  } else if (moved > 4) { over.classList.add("drag"); setHover(null);
+    if (e.buttons & 6 || e.ctrlKey || e.shiftKey) pan(dx, dy); else spin(dx, dy); }
+  pointers.set(e.pointerId, p); draw();
+});
+over.addEventListener("pointerup", e => {
+  const single = pointers.size === 1; pointers.delete(e.pointerId); over.classList.remove("drag");
+  if (single && moved <= 4 && e.button === 0) { const p = local(e), a = pick(...p); if (a) { clickAtom(a); setHover(a, ...p); } }
+});
+over.addEventListener("pointercancel", e => { pointers.delete(e.pointerId); over.classList.remove("drag"); });
+over.addEventListener("pointerleave", () => { if (!pointers.size) setHover(null); });
+over.addEventListener("contextmenu", e => e.preventDefault());
+over.addEventListener("wheel", e => { e.preventDefault(); zoom(Math.exp(-e.deltaY*(e.deltaMode ? 0.04 : 0.0012))); setHover(null); draw(); }, {passive:false});
+over.addEventListener("dblclick", e => { const a = pick(...local(e)); if (a) { S.c = a.p.slice(); setDepth(); setHover(null); draw(); } });
+
+function clickAtom(a) {
+  if (S.mode === 1) { if (!S.named.delete(a)) S.named.add(a); }
+  else {
+    if (S.picked[S.picked.length-1] === a) S.picked.pop();
+    else if (!S.picked.includes(a)) S.picked.push(a);
+    if (S.picked.length === S.mode) { const m = S.picked; S.picked = []; if (!S.meas.some(x => sameAtoms(x, m))) S.meas.push(m); showMeasurements(); }
+  }
+  hint(); draw();
+}
+
+// ---------- panels ----------
+function node(tag, props, ...children) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (k.includes("-")) n.setAttribute(k, v); else n[k] = v; }
+  n.append(...children.filter(c => c != null)); return n;
+}
+function hint() {
+  const what = {1:"Click an atom to show or hide its name", 2:"Distance: click 2 atoms", 3:"Angle: click 3 atoms, the second one is the vertex", 4:"Torsion: click 4 atoms"}[S.mode];
+  const state = S.picked.length ? `${S.picked.map(atomName).join(" – ")} – … (Esc cancels)` : what;
+  $("hint").replaceChildren(node("b", {}, state), ". Drag to rotate, right-drag to move, wheel to zoom, double-click to centre on an atom.");
+}
+function setMode(m) { S.mode = m; S.picked = []; document.querySelectorAll("#modes button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.mode === m)); hint(); draw(); }
+const zCell = z => node("td", {className:z == null ? "" : Math.abs(z) > 3 ? "bad" : Math.abs(z) > 2 ? "warn" : ""}, z == null ? "–" : (z > 0 ? "+" : "") + z.toFixed(1));
+function table(records, name, digits, unitName) {
+  const rows = records.map(r => { const c = compare(r);
+    const toggle = () => { const i = S.meas.findIndex(m => sameAtoms(m, r.atoms)); if (i < 0) S.meas.push(r.atoms); else S.meas.splice(i, 1); showMeasurements(); draw(); };
+    const others = r.values.length > 1 ? `All targets: ${r.values.map((v, i) => `${v.toFixed(digits)} ± ${r.stds[i].toFixed(digits)}`).join("; ")}` : "";
+    const on = () => { S.hl = r.atoms; draw(); }, off = () => { S.hl = null; draw(); };
+    return node("tr", {onmouseenter:on, onmouseleave:off}, node("td", {}, node("button", {onclick:toggle, onfocus:on, onblur:off, title:"Show or hide in the 3D view"}, name(r))),
+      node("td", {}, c.value.toFixed(digits)), node("td", {title:others}, `${c.target.toFixed(digits)}${c.std > 0 ? " ± " + c.std.toFixed(digits) : ""}${others ? " †" : ""}`), zCell(c.z)); });
+  return node("table", {}, node("thead", {}, node("tr", {}, ...["Atoms", `Model ${unitName}`, "Target", "Δ/σ"].map(t => node("th", {scope:"col"}, t)))), node("tbody", {}, ...rows));
+}
+function showInfo() {
+  const box = $("info");
+  if (!S.site) { box.replaceChildren(node("h2", {}, "All metal sites"), node("p", {className:"muted"}, "Select a site in the list to compare its distances and angles with the MetalCoord targets.")); return; }
+  const s = S.site, c = classOf(s), out = [node("h2", {}, atomName(s.metal))];
+  if (s.classes.length > 1) out.push(node("div", {className:"row", role:"group", "aria-label":"Coordination class"}, ...s.classes.map((k, i) =>
+    node("button", {onclick:() => { s.cls = i; S.hl = null; rebuild(); showInfo(); showMeasurements(); siteList(); }, "aria-pressed":i === s.cls}, className(k)))));
+  const facts = [["Class", c.name || "not assigned"], ["Descriptor", c.descriptor], ["Coordination", c.coordination],
+    ["Procrustes", c.procrustes >= 0 ? c.procrustes : null], ["Sample size", c.count > 0 ? c.count : null], ["Statistics", c.description],
+    ["Conformer", s.conformers.length ? `${s.conformers.join(", ")} (weight ${s.weight})` : null]];
+  out.push(node("dl", {}, ...facts.filter(f => f[1] != null && f[1] !== "").flatMap(f => [node("dt", {}, f[0]), node("dd", {}, String(f[1]))])));
+  if (c.distances.length) out.push(node("h3", {}, "Distances"), table(c.distances, r => shortName(r.atoms[1]), 2, "Å"));
+  if (c.distances.some(d => d.values.length > 1)) out.push(node("p", {className:"muted"}, "† More targets are possible, the closest one is shown."));
+  const angles = c.angles.slice().sort((a, b) => Math.abs(compare(b).z || 0) - Math.abs(compare(a).z || 0));
+  if (angles.length) out.push(node("h3", {}, "Angles at the metal, largest deviation first"), table(angles, r => `${shortName(r.atoms[0])} – ${shortName(r.atoms[2])}`, 1, "°"));
+  box.replaceChildren(...out);
+}
+const className = c => c.name ? (c.abbr || c.name) + (c.vertices.some(v => v.members) ? " (grouped)" : "") : "no class";
+function showMeasurements() {
+  const box = $("meas");
+  if (!S.meas.length) { box.replaceChildren(node("p", {className:"muted"}, "None yet. Choose Distance, Angle or Torsion above the 3D view and click atoms, or click a row of the tables.")); return; }
+  const line = m => m.map(atomName).join(" – ");
+  const rows = S.meas.map(m => { const t = targetOf(m), off = () => { S.hl = null; draw(); };
+    return node("tr", {onmouseenter:() => { S.hl = m; draw(); }, onmouseleave:off}, node("td", {}, line(m), t ? node("div", {className:"muted"}, `target ${t.target.toFixed(m.length === 2 ? 2 : 1)} ± ${t.std.toFixed(m.length === 2 ? 2 : 1)}`) : null),
+      node("td", {}, format(m, measure(m))), node("td", {}, node("button", {"aria-label":"Remove " + line(m), title:"Remove", onclick:() => { S.meas = S.meas.filter(x => x !== m); S.hl = null; showMeasurements(); draw(); }}, "✕"))); });
+  const copy = node("button", {onclick:async () => {
+    const tsv = S.meas.map(m => `${line(m)}\t${format(m, measure(m))}`).join("\n");
+    try { await navigator.clipboard.writeText(tsv); copy.textContent = "Copied"; }
+    catch { const t = node("textarea", {value:tsv}); document.body.append(t); t.select(); copy.textContent = document.execCommand("copy") ? "Copied" : "Copy failed"; t.remove(); }
+    setTimeout(() => { copy.textContent = "Copy"; }, 1500); }}, "Copy");
+  box.replaceChildren(node("table", {}, node("tbody", {}, ...rows)), node("div", {className:"row"}, copy,
+    node("button", {onclick:() => { S.meas = []; S.hl = null; showMeasurements(); draw(); }}, "Remove all")));
+}
+function siteList() {
+  const item = (s, title, text) => node("button", {onclick:() => openSite(s), "aria-current":S.site === s}, title, node("small", {}, text));
+  $("sites").replaceChildren(item(null, "All metal sites", `${sites.length} in the model`), ...sites.map(s => item(s, shortSite(s) + (s.metal.alt ? "." + s.metal.alt : ""),
+    s.classes.map(className).join(", ") + (s.conformers.length ? `, conformer ${s.conformers.join("+")}` : ""))));
+}
+function resetView() {
+  const w = over.clientWidth || 800, h = over.clientHeight || 600;
+  if (S.site) {
+    const c = classOf(S.site), ps = [S.site.metal, ...c.vertices].map(a => a.p); S.c = S.site.metal.p.slice();
+    // the direction of view in which the ligand atoms overlap the least
+    let best = -1;
+    for (let i = 0; i < 300; i++) {
+      const z = 1 - (i + 0.5)/300, t = i*2.39996, q = Math.sqrt(1 - z*z), f = [q*Math.cos(t), q*Math.sin(t), z];
+      const r = unit(cross(Math.abs(f[1]) < 0.9 ? [0,1,0] : [1,0,0], f)), u = cross(f, r), xy = ps.map(p => [dot(p, r), dot(p, u)]);
+      let min = Infinity; xy.forEach((a, j) => { for (let k = 0; k < j; k++) min = Math.min(min, Math.hypot(a[0]-xy[k][0], a[1]-xy[k][1])); });
+      if (min > best) { best = min; S.R = [...r, ...u, ...f]; }
+    }
+    S.s = Math.min(w, h)/Math.max(8, 2.8*Math.max(0, ...ps.map(p => norm(sub(p, S.c)))));
+  } else {
+    const ps = [...trace.flat(), ...sites.map(s => s.metal)].map(a => a.p); S.c = mean(ps); S.R = [1,0,0, 0,1,0, 0,0,1];
+    S.s = Math.min(w, h)/(2.1*Math.max(6, ...[ps.reduce((m, p) => Math.max(m, norm(sub(p, S.c))), 0)]));
+  }
+  setDepth(); draw();
+}
+function openSite(s) { S.site = s; S.picked = []; S.hl = null; setHover(null); rebuild(); resetView(); siteList(); showInfo(); showMeasurements(); hint();
+  const b = document.querySelector("#sites [aria-current=true]"); if (b) b.scrollIntoView({block:"nearest"}); }
+function setTheme() { S.light = !S.light; document.documentElement.classList.toggle("light", S.light); rebuild(); }
+
+document.querySelectorAll("#modes button").forEach(b => { b.onclick = () => setMode(+b.dataset.mode); });
+for (const k of ["poly", "label", "alt", "h"]) $("o-" + k).onchange = e => { S[k] = e.target.checked; rebuild(); };
+$("radius").value = "5"; $("radius").onchange = e => { S.radius = +e.target.value; rebuild(); };
+$("reset").onclick = resetView; $("theme").onclick = setTheme;
+$("png").onclick = () => { S.hover = null; render();
+  const c = node("canvas", {width:glc.width, height:glc.height}), x = c.getContext("2d"); x.drawImage(glc, 0, 0); x.drawImage(over, 0, 0);
+  c.toBlob(b => { const a = node("a", {href:URL.createObjectURL(b), download:`${D.title}_${S.site ? shortSite(S.site).replace(/\W+/g, "_") : "sites"}.png`}); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }); };
+addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
+  const k = e.key.toLowerCase();
+  if ("ndat".includes(k) && k.length === 1) setMode("ndat".indexOf(k) + 1);
+  else if (k === "escape") { S.picked = []; hint(); draw(); }
+  else if (k === "r") resetView(); else if (k === "b") setTheme();
+});
+if (!gl) $("view").replaceChildren(node("p", {style:"padding:20px"}, "The 3D view needs WebGL 2, which is not available in this browser."));
+else {
+  initGL();
+  glc.addEventListener("webglcontextlost", e => e.preventDefault());
+  glc.addEventListener("webglcontextrestored", () => { initGL(); rebuild(); });
+  new ResizeObserver(draw).observe($("view"));
+  setMode(1); openSite(sites.length === 1 ? sites[0] : null);
+}
+</script>
+</body>
+</html>

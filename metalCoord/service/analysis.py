@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import Dict, Any, Tuple, Optional
+from typing import Callable, Dict, Any, Tuple, Optional
 
 import gemmi
 import networkx as nx
@@ -13,10 +13,12 @@ from metalCoord.analysis.classify import find_classes_pdb, find_classes_cif, rea
 from metalCoord.analysis.conformers import site_key
 from metalCoord.analysis.metal import MetalPairStatsService
 from metalCoord.analysis.models import PdbStats
+from metalCoord.analysis.structures import create_atom
 from metalCoord.config import Config
 from metalCoord.debug import DebugRecorder, resolve_debug_paths
 from metalCoord.debug_domain import DomainReportBuilder, render_domain_markdown
 from metalCoord.logging import Logger
+from metalCoord.service.site_viewer import write_html
 from metalCoord.cif.utils import (
     ACEDRG_CATEGORY,
     ATOM_CATEGORY,
@@ -879,6 +881,41 @@ def update_tetragons(name: str, angles: Dict[str, Any], monomer, v: list) -> Non
                             angles[VALUE_ANGLE].append(str(round(val, 3)))
                             angles[VALUE_ANGLE_ESD].append(str(round(std, 3)))
             
+def _model_name(pdb: str) -> str:
+    """Name of the model without the folder and the file extensions."""
+    return re.sub(r"(\.(pdb|ent|cif|mmcif))?(\.gz)?$", "", os.path.basename(pdb), flags=re.IGNORECASE)
+
+
+def _monomer_structure(name: str, atoms: Dict[str, Any]) -> gemmi.Structure:
+    """Structure with the single monomer from a CIF dictionary, named as in get_ligands_from_cif()."""
+    residue = gemmi.Residue()
+    residue.name = name
+    residue.seqid = gemmi.SeqId("1")
+    for atom_name in atoms[ATOM_ID]:
+        residue.add_atom(create_atom(atoms, atom_name))
+    chain = gemmi.Chain("A")
+    chain.add_residue(residue)
+    model = gemmi.Model(1)
+    model.add_chain(chain)
+    st = gemmi.Structure()
+    st.add_model(model)
+    return st
+
+
+def _write_html_view(read_model: Callable[[], gemmi.Structure], records: list, output: str, title: str) -> None:
+    """Writes the 3D view of the metal sites (--html). It is an extra output: a problem
+    with it is only logged and does not make the finished analysis a failure."""
+    if not records:
+        Logger().warning("No metal sites to show, the HTML view is not written")
+        return
+    try:
+        write_html(read_model(), records, output, title)
+    except Exception as exc:
+        Logger().warning(f"HTML view was not written: {exc}")
+        return
+    Logger().info(f"HTML view written to {output}")
+
+
 def update_cif(output_path, path, pdb, use_cif=False, clazz=None):
     """
     Update the CIF file with ligand information.
@@ -1030,6 +1067,13 @@ def update_cif(output_path, path, pdb, use_cif=False, clazz=None):
     if Config().save:
         save_cods(pdb_stats, os.path.dirname(output_path))
     Logger().info(f"Report written to {report_path}")
+    if Config().html:
+        _write_html_view(
+            lambda: _monomer_structure(name, atoms) if use_cif else read_structure(pdb),
+            pdb_stats.json(),
+            output_path + ".html",
+            name if use_cif else f"{name} in {_model_name(pdb)}",
+        )
     if debug_recorder:
         include_raw = Config().debug_level == "max"
         debug_recorder.set_analysis(
@@ -1056,9 +1100,9 @@ def get_stats(ligand, pdb, output, clazz=None, multi_ligand: bool = False):
     """
 
     if ligand:
-        return get_ligand_stats(ligand, pdb, output, clazz=clazz, multi_ligand=multi_ligand)
-
-    return get_stats_for_all_ligands(pdb, output, clazz=clazz)
+        get_ligand_stats(ligand, pdb, output, clazz=clazz, multi_ligand=multi_ligand)
+    else:
+        get_stats_for_all_ligands(pdb, output, clazz=clazz)
 
 
 def get_ligand_stats(ligand, pdb, output, clazz=None, multi_ligand: bool = False):
@@ -1072,7 +1116,7 @@ def get_ligand_stats(ligand, pdb, output, clazz=None, multi_ligand: bool = False
         clazz (str): Predefined class.
 
     Returns:
-        None
+        list: Metal sites as written to the JSON file.
     """
     debug_recorder = None
     if Config().debug:
@@ -1124,6 +1168,8 @@ def get_ligand_stats(ligand, pdb, output, clazz=None, multi_ligand: bool = False
         save_cods(pdb_stats, os.path.dirname(output))
 
     Logger().info(f"Report written to {output}")
+    if Config().html and not multi_ligand:
+        _write_html_view(lambda: read_structure(pdb), results, output + ".html", _model_name(pdb))
     if debug_recorder:
         include_raw = Config().debug_level == "max"
         debug_recorder.set_analysis(
@@ -1133,6 +1179,8 @@ def get_ligand_stats(ligand, pdb, output, clazz=None, multi_ligand: bool = False
             }
         )
         _write_debug_report(debug_recorder, pdb_stats, metal_pair_stats)
+    return results
+
 
 def get_stats_for_all_ligands(pdb, output, clazz=None):
     """
@@ -1164,11 +1212,14 @@ def get_stats_for_all_ligands(pdb, output, clazz=None):
     pdb_name = os.path.splitext(os.path.basename(pdb))[0]
     if not pdb_name:
         pdb_name = str(pdb)
-    for ligand in monomers_with_metals:
-        get_stats(
+    results = []
+    for ligand in sorted(monomers_with_metals):
+        results += get_ligand_stats(
             ligand,
             pdb,
             os.path.join(output, f"{pdb_name}_{ligand}.json"),
             clazz=clazz,
             multi_ligand=True,
         )
+    if Config().html:  # one page for all ligands
+        _write_html_view(lambda: st, results, os.path.join(output, f"{pdb_name}.html"), _model_name(pdb))

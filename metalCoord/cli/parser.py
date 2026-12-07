@@ -108,6 +108,8 @@ def create_parser():
                                'the flag "inconsistent-letters" in the output.')
     update_parser.add_argument('--save', required=False,
                                help='Save COD files used in statistics', default=argparse.SUPPRESS,  action='store_true')
+    update_parser.add_argument('--html', required=False,
+                               help='Write an interactive 3D view of the metal sites to <OUTPUT CIF FILE>.html.', action='store_true')
     update_parser.add_argument('--use-pdb', required=False,
                                help='Use COD structures based on pdb coordinates', default=argparse.SUPPRESS,  action='store_true')
     update_parser.add_argument('-c', '--coordination', type=check_positive_more_than_two, required=False,
@@ -152,6 +154,9 @@ def create_parser():
                               'the flag "inconsistent-letters" in the output.')
     stats_parser.add_argument('--save', required=False,
                               help='Save COD files used in statistics', default=argparse.SUPPRESS,  action='store_true')
+    stats_parser.add_argument('--html', required=False,
+                              help='Write an interactive 3D view of the metal sites to <OUTPUT JSON FILE>.html '
+                              '(without -l, one page for all ligands in the output directory).', action='store_true')
     stats_parser.add_argument('--use-pdb', required=False,
                               help='Use COD structures based on pdb coordinates', default=argparse.SUPPRESS,  action='store_true')
     stats_parser.add_argument('-c', '--coordination', type=check_positive_more_than_two, required=False,

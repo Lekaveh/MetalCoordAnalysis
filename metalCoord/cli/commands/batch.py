@@ -39,6 +39,7 @@ COMMON_OPTION_KEYS = {
     "simple",
     "conformers",
     "save",
+    "html",
     "use_pdb",
     "cl",
     "debug",
@@ -72,6 +73,7 @@ STATS_DEFAULTS = {
     "simple": False,
     "conformers": "off",
     "save": False,
+    "html": False,
     "use_pdb": False,
     "cl": None,
     "debug": False,
@@ -91,6 +93,7 @@ UPDATE_DEFAULTS = {
     "simple": False,
     "conformers": "off",
     "save": False,
+    "html": False,
     "use_pdb": False,
     "cl": None,
     "debug": False,
@@ -212,6 +215,7 @@ def _validate_effective_common(values: dict[str, Any], context: str) -> dict[str
     values["simple"] = _validate_boolean("simple", values["simple"], context)
     values["conformers"] = _validate_conformers(values["conformers"], context)
     values["save"] = _validate_boolean("save", values["save"], context)
+    values["html"] = _validate_boolean("html", values["html"], context)
     values["use_pdb"] = _validate_boolean("use_pdb", values["use_pdb"], context)
     values["debug"] = _validate_boolean("debug", values["debug"], context)
     values["debug_level"] = _validate_debug_level(values["debug_level"], context)
@@ -255,6 +259,7 @@ def _build_stats_args(options: dict[str, Any]) -> argparse.Namespace:
         simple=options["simple"],
         conformers=options["conformers"],
         save=options["save"],
+        html=options["html"],
         use_pdb=options["use_pdb"],
         coordination=options["coordination"],
         cl=options.get("cl"),
@@ -278,6 +283,7 @@ def _build_update_args(options: dict[str, Any]) -> argparse.Namespace:
         simple=options["simple"],
         conformers=options["conformers"],
         save=options["save"],
+        html=options["html"],
         use_pdb=options["use_pdb"],
         coordination=options["coordination"],
         cl=options.get("cl"),

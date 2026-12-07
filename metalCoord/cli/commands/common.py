@@ -20,6 +20,7 @@ def configure_statistics(args) -> None:
     Config().simple = getattr(args, "simple", False)
     Config().conformers = getattr(args, "conformers", "off")
     Config().save = getattr(args, "save", False)
+    Config().html = getattr(args, "html", False)
     Config().use_pdb = getattr(args, "use_pdb", False)
     Config().output_folder = os.path.abspath(os.path.dirname(args.output))
     Config().output_file = os.path.basename(args.output)

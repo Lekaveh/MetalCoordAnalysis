@@ -127,6 +127,12 @@ Further, for a particular metal atom considering a particular coordination, the 
  - The section *angles* refers to ideal angles.
  - The section *pdb* refers to intermolecular ideal distances. This information is to be used for the definition of connections in a mmCIF file (formerly also known as LINK records in the PDB file format).
 
+It is easier to check the results in 3D than in a text file. The script *json2html.py* shows the metal sites from all the JSON files in one interactive HTML page::
+
+   ccp4-python json2html.py -i 4dl8_AF3_mc.json 4dl8_MG_mc.json 4dl8_NA_mc.json -p 4dl8.cif -o 4dl8_sites.html
+
+Open the file `4dl8_sites.html` in a web browser; no internet connection is needed. Select the site *A AF3 302 AL* in the list on the left. Pointing at an atom shows its name, and the buttons *Distance*, *Angle* and *Torsion* measure between the atoms which you click. The tables on the right compare the distances and angles in the structure model with the ideal values from *MetalCoord*; the column Δ/σ gives the deviation in standard deviations. *MetalCoord* can also write such a page directly if the option ``--html`` is added to ``metalCoord stats`` or ``metalCoord update``.
+
 We can now generate external bond length and angle restraints for *Servalcat*, *Refmacat*, *Coot*, *Phenix* or *Buster* using the script *json2restraints.py*. We have to specify all the JSON files from *MetalCoord*. We also need to specify the structure model PDB/mmCIF file to apply the connections reported in the *pdb* section::
 
    ccp4-python json2restraints.py -i 4dl8_AF3_mc.json 4dl8_MG_mc.json 4dl8_NA_mc.json -p 4dl8.cif -o 4dl8_mc_restraints

@@ -21,6 +21,8 @@ The Metal Coordination Analysis Tool is a Python application designed for analyz
 
 - **Pdb list**: Provide  list of pdb with their resolution for the specific ligand
 
+- **3D View of Metal Sites**: Write the analysed metal sites as one interactive HTML file with atom names, distances and angles (`--html`).
+
 - **Ideal Class Table**: Export ideal classes with class code and atom coordinates as JSON/HTML.
 
 ## Installation
@@ -42,7 +44,7 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
 
 ### Usage
 - **Metal Coordination Analysis**: 
-    - metalCoord [--no-progress] stats -p <PDB_CODE|PDB_FILE> -o OUTPUT_JSON_FILE [-l <LIGAND_CODE> ] [-d <DISTANCE_THRESHOLD>] [-t <PROCRUSTES_DISTANCE_THRESHOLD>] [-m <MINIMUM_SAMPLE_SIZE>] [--ideal_angles] [-s] [--conformers <off|auto>] [--save] [--use-pdb] [-c <MAXIMUM_COORDINATION_NUMBER>] [--cl <PREDEFINED_CLASS>] [--debug] [--debug-level <summary|detailed|max>] [--debug-output <DEBUG_OUTPUT>]
+    - metalCoord [--no-progress] stats -p <PDB_CODE|PDB_FILE> -o OUTPUT_JSON_FILE [-l <LIGAND_CODE> ] [-d <DISTANCE_THRESHOLD>] [-t <PROCRUSTES_DISTANCE_THRESHOLD>] [-m <MINIMUM_SAMPLE_SIZE>] [--ideal_angles] [-s] [--conformers <off|auto>] [--save] [--html] [--use-pdb] [-c <MAXIMUM_COORDINATION_NUMBER>] [--cl <PREDEFINED_CLASS>] [--debug] [--debug-level <summary|detailed|max>] [--debug-output <DEBUG_OUTPUT>]
         - -l, --ligand: Ligand code. If not specified, all metal-containing ligands will be analyzed.
         - -o, --output: Output JSON file.
         - -p, --pdb: PDB code or PDB file.
@@ -54,6 +56,7 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
         - -s, --simple: Simple distance-based filtering.
         - --conformers: `off` (default) writes one site per metal, built for one altloc conformer: the one with the highest occupancy in its residue or, with a predefined class (`--cl`), the best one that takes the class. A warning names the conformers left out; the donors of these conformers get no restraints. `auto` writes one site per conformer. A site whose altloc letters contradict each other is not split and gets the flag `inconsistent-letters` in the JSON.
         - --save: Save COD files used in statistics.
+        - --html: Write an interactive 3D view of the metal sites to `<OUTPUT_JSON_FILE>.html`. Without `-l`, one page with the sites of all ligands is written to the output directory. See [3D view of metal sites](#3d-view-of-metal-sites).
         - --use-pdb Use COD structures based on pdb coordinates.
         - -c, --coordination: Defines maximum coordination number.
         - --cl Predefined class or  "most_common" for the most frequent coordination class
@@ -63,7 +66,7 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
         - --debug-output: Optional debug output override. For a single output, use file or directory. For multi-ligand stats, this must be a directory.
         - --no-progress: Do not show progress bars
 - **Ligand Update**: 
-    - metalCoord [--no-progress] update -i <INPUT_CIF_FILE> -o <OUTPUT_CIF_FILE> [-p <PDB_CODE|PDB_FILE>] [-d <DISTANCE_THRESHOLD>] [-t <PROCRUSTES_DISTANCE_THRESHOLD>] [-m <MINIMUM_SAMPLE_SIZE>] [--ideal_angles] [-s] [--conformers <off|auto>] [--save] [--use-pdb] [-c <MAXIMUM_COORDINATION_NUMBER>] [--cif] [--cl <PREDEFINED_CLASS>] [--debug] [--debug-level <summary|detailed|max>] [--debug-output <DEBUG_OUTPUT>]
+    - metalCoord [--no-progress] update -i <INPUT_CIF_FILE> -o <OUTPUT_CIF_FILE> [-p <PDB_CODE|PDB_FILE>] [-d <DISTANCE_THRESHOLD>] [-t <PROCRUSTES_DISTANCE_THRESHOLD>] [-m <MINIMUM_SAMPLE_SIZE>] [--ideal_angles] [-s] [--conformers <off|auto>] [--save] [--html] [--use-pdb] [-c <MAXIMUM_COORDINATION_NUMBER>] [--cif] [--cl <PREDEFINED_CLASS>] [--debug] [--debug-level <summary|detailed|max>] [--debug-output <DEBUG_OUTPUT>]
         - -i, --input: CIF file.
         - -o, --output: Output CIF file.
         - -p, --pdb: PDB code or PDB file.
@@ -74,6 +77,7 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
         - --ideal-angles: Provide only ideal angles.
         - -s, --simple: Simple distance-based filtering.
         - --conformers: altloc conformers of the metal sites, `off` (default) or `auto`. The update uses one conformer in both modes, chosen as by `off` in the `stats` mode. A site whose altloc letters contradict each other is not split and gets the flag `inconsistent-letters` in the JSON.
+        - --html: Write an interactive 3D view of the metal sites to `<OUTPUT_CIF_FILE>.html`. With `--cif`, it shows the monomer with the coordinates from the input CIF file. See [3D view of metal sites](#3d-view-of-metal-sites).
         - --use-pdb Use COD structures based on pdb coordinates.
         - -c, --coordination: Defines maximum coordination number.
         - --cif: Read coordinates from mmCIF file
@@ -110,6 +114,31 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
             - `0`: all jobs succeeded, or valid dry-run
             - `1`: one or more jobs failed (execution continues)
             - `2`: invalid JSON/config schema
+
+### 3D view of metal sites
+
+With `--html`, `stats` and `update` write one self-contained HTML file. It contains the atoms of the model, the MetalCoord results and the viewer, so it opens in a web browser (with WebGL 2) without an internet connection and can be sent to others as a single file.
+
+```
+metalCoord stats -l CU -p 3kw8.cif -o 3kw8_CU.json --html     # 3kw8_CU.json.html
+metalCoord stats -p 4dl8.cif -o 4dl8_stats --html             # 4dl8_stats/4dl8.html, all ligands
+metalCoord update -i SF4.cif -o SF4_new.cif -p 5d8v --html    # SF4_new.cif.html
+```
+
+- The list on the left opens all metal sites together or one site with its coordination polyhedron.
+- Pointing at an atom shows its name, occupancy, B factor and distance from the metal. A click keeps the name in the view.
+- **Distance**, **Angle** and **Torsion** measure between 2, 3 or 4 clicked atoms. The vertex of an angle is the second atom. The results are listed on the right and can be copied.
+- The tables compare the distances and angles in the model with the MetalCoord targets. Δ/σ is the deviation in standard deviations, highlighted above 2 and 3. A click on a row shows the value in the 3D view. If a distance has more targets, the closest one is used.
+- If MetalCoord reports more classes for a site, buttons above the table switch between them.
+- Mouse: drag to rotate, right-drag (or Shift/Ctrl + drag) to move, wheel to zoom, double-click to centre on an atom. Keys: `N`, `D`, `A`, `T` choose name, distance, angle or torsion, `R` resets the view, `B` changes the background, `Esc` cancels a measurement.
+
+Atoms marked `*` belong to symmetry copies; only symmetry copies of residues that coordinate the metal are shown. Electron density is not shown. If the page cannot be written, MetalCoord logs a warning and the other outputs are not affected.
+
+To show existing JSON files, or several of them in one page, use [tutorial/json2html.py](tutorial/json2html.py):
+
+```
+python json2html.py -i 4dl8_AF3_mc.json 4dl8_MG_mc.json 4dl8_NA_mc.json -p 4dl8.cif -o 4dl8_sites.html
+```
 
 ### Debug mode
 
@@ -172,6 +201,7 @@ Minimal structure:
     "simple": false,
     "conformers": "off",
     "save": false,
+    "html": false,
     "use_pdb": false,
     "cl": null,
     "debug": false,

@@ -9,6 +9,7 @@ class Config:
         procrustes_threshold (float): The procrustes threshold for MetalCoordAnalysis.
         min_sample_size (int): The minimum sample size for MetalCoordAnalysis.
         conformers (str): "off" keeps one altloc conformer per metal position, "auto" keeps all of them.
+        html (bool): Whether to write the 3D view of the metal sites.
     """
 
     _instance = None
@@ -31,6 +32,7 @@ class Config:
         self.simple = False
         self.conformers = "off"
         self.save = False
+        self.html = False
         self.ideal_angles = False
         self.use_pdb = False
         self.max_coordination_number = None
