@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Optional, Tuple
 
 
@@ -13,7 +14,7 @@ from metalCoord.analysis.conformers import (
     donor_key,
     metal_position,
     plan_conformers,
-    site_rank,
+    rank_choices,
 )
 from metalCoord.cif.utils import ATOM_ID, TYPE_SYMBOL, COORDS
 from metalCoord.config import Config
@@ -383,6 +384,7 @@ class Ligand:
         self._conformers = ()
         self._conformer_weight = float(metal.atom.occ)
         self._conformer_flags = ()
+        self._letter_weights = {}
 
     def copy_conformer_fields(self, other: "Ligand") -> None:
         """
@@ -394,6 +396,7 @@ class Ligand:
         self._conformers = other.conformers
         self._conformer_weight = other.conformer_weight
         self._conformer_flags = other.conformer_flags
+        self._letter_weights = other.letter_weights
 
     def clean_the_farthest(self, free: bool = False, n: int = 1) -> "Ligand":
         """
@@ -636,6 +639,17 @@ class Ligand:
     @conformer_flags.setter
     def conformer_flags(self, flags) -> None:
         self._conformer_flags = tuple(flags or ())
+
+    @property
+    def letter_weights(self) -> dict:
+        """
+        Weight of each letter in ``conformers``; used to choose one conformer, not written.
+        """
+        return self._letter_weights
+
+    @letter_weights.setter
+    def letter_weights(self, weights: dict) -> None:
+        self._letter_weights = dict(weights)
 
     def elements(self):
         """
@@ -1575,6 +1589,7 @@ def _build_site(metal: IAtom, chain, residue, marks, st, bonds, params: _DonorPa
     metal_altloc = altloc_code(metal)
     if metal_altloc:
         ligand_obj.conformers = (metal_altloc,)
+        ligand_obj.letter_weights = {metal_altloc: ligand_obj.conformer_weight}
 
     marks = _site_marks(marks, metal.atom, st, bonds)
     if params.simple:
@@ -1676,9 +1691,9 @@ def _collapse_sites(sites: list, letters: tuple, metal_occupancy: float) -> list
     collapsed = []
     for group in groups.values():
         site = group[0]
-        weight = sum(s.conformer_weight for s in group)
-        site.conformers = [letter for s in group for letter in s.conformers]
-        site.conformer_weight = weight
+        site.letter_weights = {s.conformers[0]: s.conformer_weight for s in group}
+        site.conformers = site.letter_weights
+        site.conformer_weight = sum(site.letter_weights.values())
         if site.conformers == tuple(letters):
             site.conformers = ()
             site.conformer_weight = metal_occupancy
@@ -1690,9 +1705,9 @@ def _build_sites(
     metal: IAtom, chain, residue, marks, ns, max_dist, st, bonds, params: _DonorParams
 ) -> list:
     """
-    Builds the sites of one metal atom. With --conformers auto, a metal without its own
-    altloc gets one site per distinct altloc conformer of its donor candidates; otherwise
-    it gets a single site built from all its marks.
+    Builds the sites of one metal atom. A metal without its own altloc gets one site per
+    distinct altloc conformer of its donor candidates; otherwise it gets a single site
+    built from all its marks.
 
     Args:
         metal (IAtom): The metal atom.
@@ -1712,7 +1727,7 @@ def _build_sites(
         CifConsistencyError: When no conformer matches the monomer file bonds.
     """
     plan = ConformerPlan()
-    if Config().conformers == "auto" and not altloc_code(metal):
+    if not altloc_code(metal):
         # a metal without altloc sees every altloc, so marks hold all copies
         plan = plan_conformers(
             _donor_candidates(metal, marks, st, bonds, params), marks, st[0]
@@ -1748,24 +1763,70 @@ def _build_sites(
     return _collapse_sites(sites, plan.letters, metal.atom.occ)
 
 
-def _site_rank(site: Ligand) -> tuple:
-    """The sort key for choosing between the sites of one metal position."""
-    return site_rank(
-        site.conformer_weight, site.mean_occ(), site.mean_b(), site.conformers
+def _warn_left_out(choice, sites: list) -> None:
+    """Warns about the conformers of one residue that have a site which is not written."""
+    written = list(choice.sites.values())
+    left_out = {l for s in sites if s not in written for l in s.conformers}
+    left_out -= set(choice.letters)
+    if not left_out:
+        return
+
+    site = sites[0]
+    message = f"{site.chain.name} - {site.residue.name} - {site.residue.seqid}: conformer {'+'.join(choice.letters)} is used, {', '.join(sorted(left_out))} left out."
+    for s in written:
+        if s.conformers and not set(choice.letters) & set(s.conformers):
+            message += f" {s.metal.name} keeps conformer {'+'.join(s.conformers)}."
+    Logger().warning(
+        f"{message} The stats command writes every conformer with --conformers auto."
     )
+
+
+def _first_accepted(choices: list, sites: list, accepts):
+    """
+    The first choice whose sites are all accepted, or the first one if there is none. A
+    position without any accepted site is ignored.
+    """
+    accepts = lru_cache(maxsize=None)(accepts)
+    positions = {}
+    for site in sites:
+        positions.setdefault(metal_position(site), []).append(site)
+
+    def fits(position, site):
+        others = [s for s in positions[position] if s is not site]
+        return not others or accepts(site) or not any(map(accepts, others))
+
+    for choice in choices:
+        if all(fits(position, site) for position, site in choice.sites.items()):
+            return choice
+    return choices[0]
+
+
+def _select_conformers(structures: list, accepts=None) -> list:
+    """
+    Keeps one site per metal position. The conformer is chosen per residue, so that its
+    metals are in the same state: the best one of rank_choices() or, with ``accepts``, the
+    best one whose sites are accepted.
+    """
+    residues = {}
+    for structure in structures:
+        residues.setdefault(metal_position(structure)[:3], []).append(structure)
+
+    selected = []
+    for sites in residues.values():
+        choices = rank_choices(sites)
+        choice = choices[0]
+        if accepts and len(choices) > 1:
+            choice = _first_accepted(choices, sites, accepts)
+        _warn_left_out(choice, sites)
+        selected.extend(choice.sites.values())
+    return selected
 
 
 def _select_best(structures: list) -> list:
     """
-    Keeps one site per metal name. Within one metal position, the conformer site with the
-    highest weight wins; between the residues, the winner with the highest mean occupancy,
-    then the lowest mean B.
+    Keeps one site per metal name: between the residues, the site with the highest mean
+    occupancy wins, then the one with the lowest mean B.
     """
-    positions = {}
-    for structure in structures:
-        positions.setdefault(metal_position(structure), []).append(structure)
-    structures = [min(sites, key=_site_rank) for sites in positions.values()]
-
     best_structures = []
     metals = np.unique([structure.metal.atom.name for structure in structures]).tolist()
 
@@ -1781,10 +1842,17 @@ def _select_best(structures: list) -> list:
 
 
 def get_ligands(
-    st, ligand, bonds=None, metal_metal_bonds=None, max_dist=10, only_best=False
+    st,
+    ligand,
+    bonds=None,
+    metal_metal_bonds=None,
+    max_dist=10,
+    only_best=False,
+    accepts=None,
 ) -> Tuple[list[Ligand], MetalBondRegistry]:
     """
-    Retrieves ligands associated with a metal in a structure.
+    Retrieves ligands associated with a metal in a structure: every conformer site with
+    --conformers auto, otherwise (and with only_best) one site per metal position.
 
     Args:
         st (gemmi.Structure): The structure.
@@ -1793,9 +1861,14 @@ def get_ligands(
         metal_metal_bonds (dict): Metal-metal bonds from the monomer file, or None.
         max_dist (float): The maximum distance for ligand searching.
         only_best (bool): Whether to return only the best ligand structures.
+        accepts (callable): Optional test of a site, used to choose between the conformers
+            of a residue (a forced class).
 
     Returns:
         A list of Ligand objects representing the ligands associated with the metal.
+
+    Raises:
+        CifConsistencyError: When no altloc copy of a metal matches the monomer file bonds.
     """
     params = _DonorParams.from_config()
 
@@ -1804,6 +1877,7 @@ def get_ligands(
 
     ns = gemmi.NeighborSearch(st[0], st.cell, 5).populate(include_h=False)
     structures = []
+    failed = []  # (metal, error) of the copies that do not match the monomer file
     metal_metals = MetalBondRegistry()
 
     if not bonds:
@@ -1813,10 +1887,21 @@ def get_ligands(
         metal = Atom(atom, residue, chain, None, st)
         marks = ns.find_neighbors(atom, min_dist=0.1, max_dist=max_dist)
         _register_metal_bonds(metal, marks, st, metal_metal_bonds, metal_metals, params)
-        structures.extend(
-            _build_sites(metal, chain, residue, marks, ns, max_dist, st, bonds, params)
-        )
+        try:
+            structures.extend(
+                _build_sites(metal, chain, residue, marks, ns, max_dist, st, bonds, params)
+            )
+        except CifConsistencyError as exc:
+            failed.append((metal, exc))
 
+    valid = {metal_position(s) for s in structures}
+    for metal, error in failed:
+        if metal_position(Ligand(metal)) not in valid:
+            raise error
+        Logger().warning(f"Altloc {altloc_code(metal)} of the metal is skipped. {error}")
+
+    if only_best or Config().conformers == "off":
+        structures = _select_conformers(structures, accepts)
     if only_best:
         structures = _select_best(structures)
 

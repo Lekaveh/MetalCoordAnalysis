@@ -18,6 +18,7 @@ from synthetic_models import atom, residue, write_model
 CENTER = np.array([30.0, 30.0, 30.0])
 UP, DOWN = (0, 0, 2.05), (0, 0, -2.05)
 PLANE = [(2.05, 0, 0), (-2.05, 0, 0), (0, 2.05, 0), (0, -2.05, 0)]
+PLANE_DONORS = [(501 + i, "O", "") for i in range(4)]
 
 
 @pytest.fixture(autouse=True)
@@ -105,12 +106,12 @@ def test_p1_model_gives_one_site_per_conformer(tmp_path, config, simple):
         ]
 
 
-def test_off_keeps_the_mixed_site(tmp_path, config):
+def test_off_keeps_one_conformer(tmp_path, config):
     config.conformers = "off"
     (site,) = _sites(tmp_path, _p1_residues())
 
-    assert _summary([site]) == [((), 6)]
-    assert (601, "O", "A") in _donors(site) and (601, "O", "B") in _donors(site)
+    assert _summary([site]) == [(("A",), 5)]
+    assert _donors(site) == PLANE_DONORS + [(601, "O", "A")]
 
 
 def test_far_residue_gives_no_phantom_site(tmp_path):
@@ -151,36 +152,38 @@ def test_letters_of_non_candidates_do_not_split(tmp_path):
     assert site.conformer_weight == pytest.approx(0.8)
 
 
-def test_single_partial_water_is_unchanged(tmp_path, config):
+@pytest.mark.parametrize("mode", ["off", "auto"])
+def test_single_partial_water_is_unchanged(tmp_path, config, mode):
+    config.conformers = mode
     residues = [_metal(occ=0.8), *_plane(), _water(601, ("A", 0.5, UP))]
     (site,) = _sites(tmp_path, residues)
-    config.conformers = "off"
-    (today,) = _sites(tmp_path, residues)
 
     assert _summary([site]) == [((), 5)]
-    assert _donors(site) == _donors(today)
+    assert _donors(site) == PLANE_DONORS + [(601, "O", "A")]
     assert site.conformer_weight == pytest.approx(0.8)
     assert site.conformer_flags == ()
 
 
-def test_metal_with_own_altloc_is_unchanged(tmp_path, config):
+@pytest.mark.parametrize("mode", ["off", "auto"])
+def test_metal_with_own_altloc_is_unchanged(tmp_path, config, mode):
+    config.conformers = mode
     residues = [_metal(altloc="A", occ=0.6), *_p1_residues()[1:]]
     (site,) = _sites(tmp_path, residues)
-    config.conformers = "off"
-    (today,) = _sites(tmp_path, residues)
 
-    assert _summary([site]) == _summary([today]) == [(("A",), 5)]
-    assert _donors(site) == _donors(today)
+    assert _summary([site]) == [(("A",), 5)]
+    assert _donors(site) == PLANE_DONORS + [(601, "O", "A")]
     assert site.conformer_weight == pytest.approx(0.6)
 
 
 # ---------------------------------------------------------------- fallback
 
 
+@pytest.mark.parametrize("mode", ["off", "auto"])
 @pytest.mark.parametrize("occupancies", [(0.5, 0.5), (0.45, 0.45)])
 def test_inconsistent_letters_fall_back_to_the_mixed_site(
-    tmp_path, config, warnings, occupancies
+    tmp_path, config, warnings, occupancies, mode
 ):
+    config.conformers = mode
     occ1, occ2 = occupancies
     residues = [
         _metal(),
@@ -193,11 +196,8 @@ def test_inconsistent_letters_fall_back_to_the_mixed_site(
     assert _summary([site]) == [((), 6)]
     assert site.conformer_flags == ("inconsistent-letters",)
     assert len(warnings) == 1 and "not consistent" in warnings[0]
-
-    config.conformers = "off"
-    (today,) = _sites(tmp_path, residues)
-    assert _donors(site) == _donors(today)
-    assert today.conformer_flags == ()
+    copies = [(601, "O", "A"), (601, "O", "B"), (602, "O", "C"), (602, "O", "D")]
+    assert _donors(site) == PLANE_DONORS[:2] + copies
 
 
 # ---------------------------------------------------------------- collapse
@@ -427,7 +427,8 @@ def _run_stats(tmp_path, *options):
 
 def test_cli_default_is_off(tmp_path):
     (site,) = json.loads(_run_stats(tmp_path).read_text(encoding="utf-8"))
-    assert site["conformers"] == []
+    assert site["conformers"] == ["A"]
+    assert site["conformer_weight"] == 0.7
 
 
 def test_cli_auto_with_debug_traces_every_conformer(tmp_path):

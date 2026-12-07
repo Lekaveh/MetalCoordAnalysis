@@ -60,7 +60,8 @@ def _insertion_code_model(tmp_path):
     "model, conformers, folders",
     [
         (blank_model, "off", ["401/MG"]),
-        (two_altloc_model, "off", ["401/MG_A", "401/MG_B"]),
+        (two_altloc_model, "off", ["401/MG_A"]),
+        (two_altloc_model, "auto", ["401/MG_A", "401/MG_B"]),
         (_split_water_model, "auto", ["401/MG_A", "401/MG_B"]),
         (_insertion_code_model, "off", ["404/MG", "404C/MG"]),
     ],

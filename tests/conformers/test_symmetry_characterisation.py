@@ -1,14 +1,12 @@
-"""Step 4 characterisation: today's donors of a metal on a special position.
+"""Donors of a metal on a special position.
 
 Zn (occupancy 0.5) sits on the 2-fold axis of P 1 2 1. Water 501 has copies A (0.6)
 and B (0.4); water 502 is blank. The symmetry-image deduplication of get_ligands()
 keeps an image when its occupancy plus the metal occupancy exceeds 1, and otherwise
-drops it when an asymmetric-unit copy of the same atom (any altloc) already accounts for
-the metal occupancy. So the image of 501 A is a donor, the image of 501 B is not.
-
-With --conformers auto (step 5) each conformer gets its own site. The deduplication then
-compares copies of one letter only: A + A' has the occupancy to be kept, as before, and
-the image of 501 B is still dropped, now because of 501 B itself (0.4 + 0.4 > 0.5).
+drops it when an asymmetric-unit copy of the same atom already accounts for the metal
+occupancy. Each conformer has its own site, so only copies of one letter are compared:
+the image of 501 A is a donor, the image of 501 B is dropped because of 501 B itself
+(0.4 + 0.4 > 0.5). With --conformers off only the heavier site A is kept.
 """
 
 import gemmi
@@ -76,7 +74,7 @@ def _donors(site):
     )
 
 
-# (sequence number, altloc, symmetry image, x, z) of every donor today.
+# (sequence number, altloc, symmetry image, x, z) of the donors of both conformers.
 EXPECTED_DONORS = [
     (501, "A", 0, 1.45, 0.0),
     (501, "A", 1, -1.45, 0.0),
@@ -96,10 +94,10 @@ def test_special_position_donors(tmp_path, config_state, simple):
 
     assert len(structures) == 1
     site = structures[0]
-    assert _donors(site) == EXPECTED_DONORS
-    assert site.coordination() == 5
-    assert site.conformers == ()
-    assert site.conformer_weight == pytest.approx(0.5)
+    assert _donors(site) == [d for d in EXPECTED_DONORS if d[1] in ("", "A")]
+    assert site.coordination() == 4
+    assert site.conformers == ("A",)
+    assert site.conformer_weight == pytest.approx(0.6)
     assert len(registry) == 0
 
 

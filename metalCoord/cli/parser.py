@@ -102,8 +102,9 @@ def create_parser():
     update_parser.add_argument('-s', '--simple', required=False,
                                help='Simple distance based filtering', default=argparse.SUPPRESS,  action='store_true')
     update_parser.add_argument('--conformers', required=False, choices=['off', 'auto'], default='off',
-                               help='Split metal sites by altloc conformer: "off" keeps all conformers in one site; "auto" builds one '
-                               'site per conformer. Sites whose altloc letters contradict each other are not split and get '
+                               help='Altloc conformers of the metal sites. One conformer is used for the update in both modes: the one with the '
+                               'highest occupancy in its residue or, with --cl, the best one that takes the class. '
+                               'Sites whose altloc letters contradict each other are not split and get '
                                'the flag "inconsistent-letters" in the output.')
     update_parser.add_argument('--save', required=False,
                                help='Save COD files used in statistics', default=argparse.SUPPRESS,  action='store_true')
@@ -145,8 +146,9 @@ def create_parser():
     stats_parser.add_argument('-s', '--simple', required=False,
                               help='Simple distance based filtering', default=argparse.SUPPRESS,  action='store_true')
     stats_parser.add_argument('--conformers', required=False, choices=['off', 'auto'], default='off',
-                              help='Split metal sites by altloc conformer: "off" keeps all conformers in one site; "auto" builds one '
-                              'site per conformer. Sites whose altloc letters contradict each other are not split and get '
+                              help='Altloc conformers of the metal sites: "off" writes one site per metal, for the conformer with the highest '
+                              'occupancy (with --cl, the best one that takes the class); "auto" writes one site per conformer. '
+                              'Sites whose altloc letters contradict each other are not split and get '
                               'the flag "inconsistent-letters" in the output.')
     stats_parser.add_argument('--save', required=False,
                               help='Save COD files used in statistics', default=argparse.SUPPRESS,  action='store_true')

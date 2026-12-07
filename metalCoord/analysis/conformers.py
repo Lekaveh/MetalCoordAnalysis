@@ -38,23 +38,22 @@ def site_key(site: dict) -> tuple:
     )
 
 
-def site_rank(weight, mean_occ, mean_b, conformers=()):
+def site_rank(has_donors, weight, conformers=()) -> tuple:
     """
-    Sort key for choosing one site among several; smaller is better.
+    Sort key for choosing one site of a metal position; smaller is better.
 
-    The site with the highest conformer weight wins. Ties are broken by the
-    higher mean occupancy, then the lower mean B-factor, then letter order.
+    A site with donors beats an empty one, then the higher conformer weight wins, then
+    the letter order. The weight is rounded, so that sums of 32-bit occupancies tie.
 
     Args:
+        has_donors (bool): Whether the site has at least one donor.
         weight (float): Conformer weight of the site.
-        mean_occ (float): Mean occupancy of the site atoms.
-        mean_b (float): Mean B-factor of the site atoms.
         conformers (iterable): Altloc letters the site was built for.
 
     Returns:
         tuple: The sort key.
     """
-    return (-weight, -mean_occ, mean_b, tuple(conformers))
+    return (not has_donors, -round(weight, 3), tuple(conformers))
 
 
 def clean_altloc(altloc) -> str:
@@ -197,3 +196,74 @@ def metal_position(site) -> tuple:
         clean_icode(site.residue.seqid.icode),
         site.metal.atom.name,
     )
+
+
+@dataclass(frozen=True)
+class ConformerChoice:
+    """
+    One way to choose a single site for every metal position of a residue.
+
+    Attributes:
+        letters (tuple): The altloc letters of the choice; () when no site is split.
+        sites (dict): The site of each metal position.
+    """
+
+    letters: tuple
+    sites: dict
+
+
+def _best_site(sites):
+    return min(
+        sites,
+        key=lambda s: site_rank(s.coordination() > 0, s.conformer_weight, s.conformers),
+    )
+
+
+def rank_choices(sites) -> list:
+    """
+    Ranks the conformer choices of one residue, the best first.
+
+    A letter contributes, at each split position, the site built for it. Letters that
+    contribute the same sites form one choice. The choice with more coordinated positions
+    wins, then the one with the higher mean weight, then the letter order. A position
+    where the choice has no site, or only an empty one while another of its sites has
+    donors, keeps its own best site.
+
+    Args:
+        sites (list): All the sites of the metals of one residue.
+
+    Returns:
+        list: The ConformerChoice objects.
+    """
+    positions = defaultdict(list)
+    for site in sites:
+        positions[metal_position(site)].append(site)
+    split = [p for p, group in positions.items() if any(s.conformers for s in group)]
+    if not split:
+        return [ConformerChoice((), {p: _best_site(g) for p, g in positions.items()})]
+
+    choices = defaultdict(tuple)  # the contributed site of each split position -> letters
+    for letter in sorted({letter for site in sites for letter in site.conformers}):
+        groups = [[s for s in positions[p] if letter in s.conformers] for p in split]
+        choices[tuple(_best_site(g) if g else None for g in groups)] += (letter,)
+
+    def rank(choice):
+        contributed, letters = choice
+        coordinated = sum(1 for s in contributed if s and s.coordination())
+        # the letter weights, not the site weights: a merged site has the sum of its letters
+        weight = np.mean(
+            [sum(s.letter_weights[l] for l in letters) if s else 0 for s in contributed]
+        )
+        return (-coordinated, -round(float(weight), 3), letters)
+
+    ranked = []
+    for contributed, letters in sorted(choices.items(), key=rank):
+        chosen = dict(zip(split, contributed))
+        for position, group in positions.items():
+            site = chosen.get(position)
+            if not site or not site.coordination():
+                best = _best_site(group)
+                if not site or best.coordination():
+                    chosen[position] = best
+        ranked.append(ConformerChoice(letters, {p: chosen[p] for p in positions}))
+    return ranked

@@ -52,7 +52,7 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
         - -x, --max_size: Maximum sample size for statistics (default: 2000).
         - --ideal-angles: Provide only ideal angles.
         - -s, --simple: Simple distance-based filtering.
-        - --conformers: `off` (default) keeps all altloc conformers in one metal site; `auto` builds one site per conformer. A site whose altloc letters contradict each other is not split and gets the flag `inconsistent-letters` in the JSON.
+        - --conformers: `off` (default) writes one site per metal, built for one altloc conformer: the one with the highest occupancy in its residue or, with a predefined class (`--cl`), the best one that takes the class. A warning names the conformers left out; the donors of these conformers get no restraints. `auto` writes one site per conformer. A site whose altloc letters contradict each other is not split and gets the flag `inconsistent-letters` in the JSON.
         - --save: Save COD files used in statistics.
         - --use-pdb Use COD structures based on pdb coordinates.
         - -c, --coordination: Defines maximum coordination number.
@@ -73,7 +73,7 @@ pip install git+https://github.com/Lekaveh/MetalCoordAnalysis
         - -x, --max_size: Maximum sample size for statistics (default: 2000).
         - --ideal-angles: Provide only ideal angles.
         - -s, --simple: Simple distance-based filtering.
-        - --conformers: `off` (default) keeps all altloc conformers in one metal site; `auto` builds one site per conformer. A site whose altloc letters contradict each other is not split and gets the flag `inconsistent-letters` in the JSON.
+        - --conformers: altloc conformers of the metal sites, `off` (default) or `auto`. The update uses one conformer in both modes, chosen as by `off` in the `stats` mode. A site whose altloc letters contradict each other is not split and gets the flag `inconsistent-letters` in the JSON.
         - --use-pdb Use COD structures based on pdb coordinates.
         - -c, --coordination: Defines maximum coordination number.
         - --cif: Read coordinates from mmCIF file

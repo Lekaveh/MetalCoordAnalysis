@@ -15,12 +15,9 @@ from synthetic_models import write_model as _write_model
 
 
 @pytest.fixture(autouse=True)
-def default_distance_threshold():
-    config = Config()
-    saved = config.distance_threshold
-    config.distance_threshold = 0.2
-    yield
-    config.distance_threshold = saved
+def config(monkeypatch):
+    monkeypatch.setattr(Config(), "distance_threshold", 0.2)
+    monkeypatch.setattr(Config(), "conformers", "auto")
 
 
 def test_altloc_copies_of_one_metal_give_two_json_sites(tmp_path):
@@ -73,11 +70,10 @@ def test_insertion_codes_give_separate_monomers(tmp_path):
     assert all(site["sequence"] == 404 for site in sites)
 
 
-def test_site_rank_prefers_weight_then_occupancy_then_b():
-    assert site_rank(0.7, 0.9, 20) < site_rank(0.3, 1.0, 10)
-    assert site_rank(0.5, 1.0, 20) < site_rank(0.5, 0.9, 10)
-    assert site_rank(0.5, 1.0, 10) < site_rank(0.5, 1.0, 20)
-    assert site_rank(0.5, 1.0, 10, ("A",)) < site_rank(0.5, 1.0, 10, ("B",))
+def test_site_rank_prefers_donors_then_weight_then_letters():
+    assert site_rank(True, 0.3, ("B",)) < site_rank(False, 0.7, ("A",))
+    assert site_rank(True, 0.7, ("B",)) < site_rank(True, 0.3, ("A",))
+    assert site_rank(True, 0.4, ("A",)) < site_rank(True, 0.4000001, ("B",))
 
 
 def test_conformers_module_has_no_analysis_imports():

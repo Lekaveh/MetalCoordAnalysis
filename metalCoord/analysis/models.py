@@ -1496,8 +1496,8 @@ class MonomerStats:
         Get the metal with the specified name.
 
         When several sites share the name (e.g. altloc copies of the metal),
-        the site with the highest conformer weight is returned; ties go to the
-        higher mean occupancy, then the lower mean B-factor.
+        a site with donors is preferred to an empty one, then the site with the
+        highest conformer weight is returned; ties go to the first letter.
 
         Args:
             metal_name (str): The name of the metal.
@@ -1511,7 +1511,7 @@ class MonomerStats:
         return min(
             sites,
             key=lambda metal: site_rank(
-                metal.conformer_weight, metal.mean_occ, metal.mean_b, metal.conformers
+                metal.get_coordination() > 0, metal.conformer_weight, metal.conformers
             ),
         )
 

@@ -4,7 +4,7 @@ from collections import Counter
 from typing import Tuple
 import gemmi
 from tqdm import tqdm
-from metalCoord.analysis.classes import Classificator
+from metalCoord.analysis.classes import MOST_COMMON_CLASS, Classificator
 from metalCoord.analysis.conformers import metal_position
 from metalCoord.analysis.data import DB
 from metalCoord.analysis.grouping import (
@@ -113,7 +113,7 @@ def read_structure(p: str) -> gemmi.Structure:
 
 
 def get_structures(
-    ligand, path, bonds=None, metal_metal_bonds=None, only_best=False
+    ligand, path, bonds=None, metal_metal_bonds=None, only_best=False, accepts=None
 ) -> Tuple[list[Ligand], MetalBondRegistry]:
     """
     Retrieves structures contained in a specific ligand from a given file or 4-letter PDB code.
@@ -123,6 +123,7 @@ def get_structures(
         path (str): The path to the file or 4-letter PDB code.
         bonds (dict, optional): A dictionary of bond information. Defaults to None.
         only_best (bool, optional): Flag indicating whether to return only the best structure for each metal. Defaults to False.
+        accepts (callable, optional): Test of a site used to choose between conformers, see get_ligands(). Defaults to None.
 
     Returns:
         list: A list of structures contained in the specified ligand.
@@ -139,7 +140,12 @@ def get_structures(
 
     st.standardize_crystal_frame()
     return get_ligands(
-        st, ligand, bonds, metal_metal_bonds=metal_metal_bonds, only_best=only_best
+        st,
+        ligand,
+        bonds,
+        metal_metal_bonds=metal_metal_bonds,
+        only_best=only_best,
+        accepts=accepts,
     )
 
 
@@ -238,12 +244,56 @@ def _classify_grouped(
         grouped_results = _classify_site(classificator, grouped, clazz)
     except ValueError:
         return []
-    if grouped_results:
-        Logger().info(f"Class found via centroid grouping for {structure}")
     return [
         mark_grouped_candidate(class_result, grouped)
         for class_result in grouped_results
     ]
+
+
+def _classify_cascade(
+    classificator: Classificator,
+    structure: Ligand,
+    bonds: dict,
+    clazz: str,
+    graph_cache: dict,
+) -> Tuple[Ligand, list, ValueError]:
+    """
+    Class candidates for one site: direct and grouped and, when both find nothing, the
+    same two for the site without its farthest donor. It does not log, because it also
+    runs for conformers that are not written.
+
+    Returns:
+        tuple: The site the candidates belong to (the cleaned one if they come from it),
+        the candidates, and the direct forced-class error when there are none.
+    """
+    # D: direct classification. A forced-class ValueError is deferred until
+    # every other branch has failed, so the clean branch can still rescue it.
+    direct_error = None
+    try:
+        structure_classes = _classify_site(classificator, structure, clazz)
+    except ValueError as exc:
+        structure_classes = []
+        direct_error = exc
+
+    # G: the grouped view is classified whatever D found.
+    structure_classes += _classify_grouped(classificator, structure, clazz, graph_cache)
+    if structure_classes:
+        return structure, structure_classes, None
+
+    new_structure = structure.clean_the_farthest(len(bonds))
+    # an unchanged site would only repeat D and G
+    if new_structure.coordination() < structure.coordination():
+        # C, then G' whatever C found
+        try:
+            structure_classes = _classify_site(classificator, new_structure, clazz)
+        except ValueError:
+            structure_classes = []
+        structure_classes += _classify_grouped(
+            classificator, new_structure, clazz, graph_cache
+        )
+        if structure_classes:
+            return new_structure, structure_classes, None
+    return structure, [], direct_error
 
 
 def _candidate_origin(class_result, cleaned: bool) -> str:
@@ -286,48 +336,24 @@ def find_classes_from_structures(
     for structure in tqdm(
         structures, desc="Structures", position=0, disable=not Logger().progress_bars
     ):
-        # D: direct classification. A forced-class ValueError is deferred until
-        # every other branch has failed, so the clean branch can still rescue it.
-        direct_error = None
-        try:
-            structure_classes = _classify_site(classificator, structure, clazz)
-        except ValueError as exc:
-            structure_classes = []
-            direct_error = exc
-
-        # G: the grouped view is classified whatever D found.
-        structure_classes += _classify_grouped(
-            classificator, structure, clazz, graph_cache
+        site, structure_classes, error = _classify_cascade(
+            classificator, structure, bonds, clazz, graph_cache
         )
+        if any(is_grouped_candidate(c) for c in structure_classes):
+            Logger().info(f"Class found via centroid grouping for {structure}")
+        if site is not structure:
+            cleaned_sites.add(site)
 
-        if not structure_classes:
-            new_structure = structure.clean_the_farthest(len(bonds))
-            # an unchanged site would only repeat D and G
-            if new_structure.coordination() < structure.coordination():
-                # C, then G' whatever C found
-                try:
-                    structure_classes = _classify_site(
-                        classificator, new_structure, clazz
-                    )
-                except ValueError:
-                    structure_classes = []
-                structure_classes += _classify_grouped(
-                    classificator, new_structure, clazz, graph_cache
-                )
-                if structure_classes:
-                    structure = new_structure
-                    cleaned_sites.add(structure)
-
-        if not structure_classes and direct_error is not None:
+        if error is not None:
             position = metal_position(structure)
             if sites_per_position[position] == 1:
-                raise direct_error
+                raise error
             Logger().warning(
-                f"{structure} (conformers: {', '.join(structure.conformers) or 'none'}): {direct_error} The site is skipped."
+                f"{structure} (conformers: {', '.join(structure.conformers) or 'none'}): {error} The site is skipped."
             )
-            skipped.setdefault(position, direct_error)
+            skipped.setdefault(position, error)
             continue
-        classes[structure] = structure_classes
+        classes[site] = structure_classes
 
     classified = {metal_position(s) for s, found in classes.items() if found}
     for position, error in skipped.items():
@@ -458,8 +484,19 @@ def find_classes_pdb(
     if bonds is None:
         bonds = {}
     Logger().info(f"Analyzing structures in {pdb_name} for patterns")
+    accepts = None
+    if clazz and clazz != MOST_COMMON_CLASS:
+        classificator = Classificator()
+        graph_cache = {}
+
+        def accepts(site):
+            """Whether the site takes the forced class."""
+            return bool(
+                _classify_cascade(classificator, site, bonds, clazz, graph_cache)[1]
+            )
+
     structures, metal_metal = get_structures(
-        ligand, pdb_name, bonds, metal_metal_bonds, only_best
+        ligand, pdb_name, bonds, metal_metal_bonds, only_best, accepts
     )
     metal_pair_stats = MetalPairStatsService().get_metal_pair_stats(metal_metal)
 

@@ -14,12 +14,9 @@ from synthetic_models import blank_model, two_altloc_model
 
 
 @pytest.fixture(autouse=True)
-def default_distance_threshold():
-    config = Config()
-    saved = config.distance_threshold
-    config.distance_threshold = 0.2
-    yield
-    config.distance_threshold = saved
+def config(monkeypatch):
+    monkeypatch.setattr(Config(), "distance_threshold", 0.2)
+    monkeypatch.setattr(Config(), "conformers", "auto")
 
 
 def test_blank_metal_is_not_split(tmp_path):
@@ -88,6 +85,8 @@ def test_debug_mode_traces_both_altloc_sites(tmp_path):
             "--no-progress",
             "stats",
             "--debug",
+            "--conformers",
+            "auto",
             "-l",
             "MG",
             "-p",
