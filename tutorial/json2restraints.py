@@ -40,12 +40,16 @@ If MetalCoord split a metal site by alternative conformations (metalCoord stats 
 more records for the same metal atom. Restraints involving only atoms without an altloc code are then written
 just once, from the conformer with the highest weight. A warning is printed if different coordination classes
 were selected for the conformers.
+By default (--conformers off), MetalCoord writes each metal site for one conformer only. There are then no restraints
+for the ligand atoms which belong only to the other conformers.
 
 When a structure model (PDB/mmCIF file) is given, the original metal-related LINK/connection records specified
 in the input PDB/mmCIF file (and records referring to atoms not found in the model) are deleted and then
-the metal-related links are added again from scratch based on the MetalCoord analysis. To turn off the deletion
-step, an extra option --keep-links can be used but a user should be very careful and check the result to avoid
-inconsistencies in the connection/link records.
+the metal-related links are added again from scratch based on the MetalCoord analysis. The original links of
+conformers which are left out in the MetalCoord JSON files are kept, i.e. links of a metal analysed for some
+conformers only (e.g. A) in which the metal or the ligand atom has another altloc code (e.g. B).
+To turn off the deletion step, an extra option --keep-links can be used but a user should be very careful
+and check the result to avoid inconsistencies in the connection/link records.
 For grouped ligand atoms collapsed to a centroid, a link is created to each atom of the group.
 These files are then created:
  - mc_restraints.mmcif
@@ -235,6 +239,31 @@ def dedupe_shared_restraints(sites: list[dict[str, Any]]) -> None:
             seen |= seen_site
 
 
+def metal_conformers(sites: list[dict[str, Any]]) -> dict[Hashable, set[str]]:
+    """Altloc codes of the conformers covered by the sites of each metal atom (chain, sequence, icode, name).
+    The set is empty if the site is not split by conformers or the JSON file is from an older MetalCoord version."""
+    conformers: dict[Hashable, set[str]] = defaultdict(set)
+    for site in sites:
+        key = (site["chain"], int(site["sequence"]), _clean_icode(site["icode"]), site["metal"])
+        conformers[key].update(site.get("conformers", []))
+    return conformers
+
+
+def partner_key(partner: gemmi.AtomAddress) -> Hashable:
+    """Identifier of a link partner, the same as the keys from metal_conformers()."""
+    seqid = partner.res_id.seqid
+    return (partner.chain_name, seqid.num, seqid.icode.strip(), partner.atom_name)
+
+
+def is_left_out_link(connection: gemmi.Connection, conformers: dict[Hashable, set[str]]) -> bool:
+    """True if the link belongs to a conformer of a metal which is left out in the MetalCoord JSON files:
+    the metal is split by conformers there but none of its sites covers the altloc code of a link partner."""
+    partners = (connection.partner1, connection.partner2)
+    altlocs = {p.altloc for p in partners if p.altloc != "\0"}
+    covered = [conformers.get(partner_key(p)) for p in partners]
+    return any(letters and altlocs - letters for letters in covered)
+
+
 def atom_address(st: gemmi.Structure, atom: Atom) -> gemmi.AtomAddress:
     """gemmi.AtomAddress of an atom described in the MetalCoord JSON.
     Atom names are taken from the keys 'metal' (metal atom) or 'name' (ligand atom).
@@ -309,7 +338,8 @@ def main(
         jsonEquivalentsPath (str): Only for a special case of metal-atom-atom-metal triangles:
                                    JSON file specifying equivalent atoms.
         keep_links (bool): Keep metal-related links in the input stPath file.
-                           Default: False
+                           Default: False so they are deleted, except for the links of the conformers
+                           left out in the JSON files.
         distance_variant (int): If more variants for the same distance restraint are possible,
                                 write only the n-th variant (counted from 1) to the output restraints files
                                 for Phenix and Buster (they keep only one restraint for the same atoms).
@@ -328,10 +358,19 @@ def main(
     outputPdbPath = outputPrefix + ".pdb"
     outputPdbBusterPath = outputPrefix + "_buster.pdb"
 
+    # Load JSON files from metalCoord
+    d: list[dict[str, Any]] = []  # one record per metal atom
+    for jsonPath in jsonPaths:
+        with open(jsonPath, "r", encoding="utf-8") as f:
+            d.extend(json.load(f))
+
+    conformers = metal_conformers(d)
+
     if stPath:
         st = gemmi.read_structure(stPath)
         if not keep_links:
-            # Delete LINK connection records involving metal (usually MetalC type) atoms or atoms not found in any model
+            # Delete LINK connection records involving metal (usually MetalC type) atoms or atoms not found in any model.
+            # Links of the conformers left out in the JSON files are kept
             connections_kept = gemmi.ConnectionList()
             for connection in st.connections:
                 for m in range(len(st)):
@@ -345,23 +384,21 @@ def main(
                         if not (
                             partner1_atom.element.is_metal
                             or partner2_atom.element.is_metal
-                        ):
+                        ) or is_left_out_link(connection, conformers):
                             connections_kept.append(connection)
                         break  # keep each connection only once, even for multiple models
             n_links_old = len(st.connections)
             n_links_kept = len(connections_kept)
             st.connections.clear()
             st.connections = connections_kept
+            # Links named by a previous run of this script: avoid the names of the links added below
+            for i, connection in enumerate(st.connections):
+                if connection.name.startswith("metalcoord"):
+                    connection.name = f"metalcoord_kept{i + 1}"
             n_links_deleted = n_links_old - n_links_kept
             print(
                 f"Number of deleted links related to metals from the input structure file: {n_links_deleted}"
             )
-
-    # Load JSON files from metalCoord
-    d: list[dict[str, Any]] = []  # one record per metal atom
-    for jsonPath in jsonPaths:
-        with open(jsonPath, "r", encoding="utf-8") as f:
-            d.extend(json.load(f))
 
     # If provided, load a JSON file describing equivalent atoms (mainly for metal-atom-atom-metal triangles)
     # and apply to the JSON information from metalCoord
@@ -747,16 +784,10 @@ def main(
         # PDB file for Buster: all links involving the metal atoms from the MetalCoord JSON files are deleted
         # as their coordination is handled by the restraints in the Buster restraints file.
         # Other links (e.g. disulfide bridges, modified residues) are kept.
-        metals = {
-            (a["chain"], int(a["sequence"]), _clean_icode(a["icode"]), a["metal"]) for a in d
-        }
         st_buster = st.clone()
         connections_buster = gemmi.ConnectionList()
         for connection in st.connections:
-            if not any(
-                (p.chain_name, p.res_id.seqid.num, p.res_id.seqid.icode.strip(), p.atom_name) in metals
-                for p in (connection.partner1, connection.partner2)
-            ):
+            if not any(partner_key(p) in conformers for p in (connection.partner1, connection.partner2)):
                 connections_buster.append(connection)
         n_links_deleted_buster = len(st.connections) - len(connections_buster)
         st_buster.connections = connections_buster

@@ -596,3 +596,87 @@ def test_sites_without_conformer_fields(tmp_path: Path) -> None:
             del site[key]
     out = run_sites(tmp_path, sites)
     assert [r for r in out["dist"] if r[0] == "501O"] == [("501O", 1.91), ("501O", 2.11)]
+
+
+# --- Links of the conformers left out in the JSON file (metalCoord stats --conformers off) ---
+def run_links(
+    tmp_path: Path, model_path: Path, sites: list[dict[str, Any]], keep_links: bool = False
+) -> tuple[list[str], list[str]]:
+    """Links in the output mmCIF file and in the PDB file for Buster, as sorted 'partner - partner' strings.
+    The links in the output mmCIF and PDB files must be the same and the mmCIF identifiers unique."""
+    json_path = tmp_path / "sites.json"
+    json_path.write_text(json.dumps(sites), encoding="utf-8")
+    json2restraints_main([str(json_path)], str(model_path), str(tmp_path / "out"), keep_links=keep_links)
+    links = []
+    for name in ("out.mmcif", "out.pdb", "out_buster.pdb"):
+        connections = gemmi.read_structure(str(tmp_path / name)).connections
+        links.append(sorted(" - ".join(sorted(str(p) for p in (c.partner1, c.partner2))) for c in connections))
+    assert links[0] == links[1]
+    ids = list(gemmi.cif.read(str(tmp_path / "out.mmcif")).sole_block().find_values("_struct_conn.id"))
+    assert len(ids) == len(set(ids)) == len(links[0])
+    return links[0], links[2]
+
+
+def sites_1jk3() -> list[dict[str, Any]]:
+    """Conformer sites A and B of 1JK3 A/ZN401: HIS183 has copies A and B, the other ligands have no altloc."""
+    his168, asp170, his196 = (
+        {**make_atom(name, sequence), "residue": residue}
+        for name, sequence, residue in (("NE2", 168, "HIS"), ("OD1", 170, "ASP"), ("ND1", 196, "HIS"))
+    )
+    return [
+        make_site(
+            [alt], 0.5,
+            pdb=[make_dist(a, 2.0) for a in (his168, asp170, his196, {**make_atom("NE2", 183, alt), "residue": "HIS"})],
+        )
+        for alt in "AB"
+    ]
+
+
+ZN401_LINKS = [
+    "A/ASP 170/OD1 - A/ZN 401/ZN", "A/HIS 168/NE2 - A/ZN 401/ZN", "A/HIS 183/NE2.A - A/ZN 401/ZN",
+    "A/HIS 183/NE2.B - A/ZN 401/ZN", "A/HIS 196/ND1 - A/ZN 401/ZN",
+]
+
+
+@pytest.mark.parametrize("input_format", ["cif", "pdb"])
+def test_left_out_conformer_links_1jk3(input_format: str, tmp_path: Path) -> None:
+    """The deposited link HIS183 NE2.B - ZN401 is kept if only conformer A is in the JSON file."""
+    model_path = DATA / "models" / "1jk3.cif.gz"
+    if input_format == "pdb":
+        st = gemmi.read_structure(str(model_path))
+        model_path = tmp_path / "1jk3.pdb"
+        st.write_pdb(str(model_path))
+    sites = sites_1jk3()
+    # off: the links of the metals which are not in the JSON file are deleted as before
+    assert run_links(tmp_path, model_path, sites[:1]) == (ZN401_LINKS, [])
+    # auto: both conformers are in the JSON file, all the links are from MetalCoord
+    assert run_links(tmp_path, model_path, sites) == (ZN401_LINKS, [])
+    names = [c.name for c in gemmi.read_structure(str(tmp_path / "out.mmcif")).connections]
+    assert names == [f"metalcoord{i}" for i in range(1, 6)]
+    # the other conformer selected in the next run, input from the previous run
+    (tmp_path / "out.mmcif").replace(tmp_path / "previous.mmcif")
+    assert run_links(tmp_path, tmp_path / "previous.mmcif", sites[1:]) == (ZN401_LINKS, [])
+    # a site which is not split or a JSON file from an older MetalCoord version: the link is deleted
+    without_b = [link for link in ZN401_LINKS if "NE2.B" not in link]
+    assert run_links(tmp_path, model_path, [{**sites[0], "conformers": []}]) == (without_b, [])
+    del sites[0]["conformers"]
+    assert run_links(tmp_path, model_path, sites[:1]) == (without_b, [])
+    # all 29 deposited links are kept and none is duplicated
+    assert len(run_links(tmp_path, model_path, sites[:1], keep_links=True)[0]) == 29
+
+
+def test_left_out_metal_copy_links_2ixt(tmp_path: Path) -> None:
+    """Metal with its own altloc: all the deposited links of the copy left out are kept,
+    also those to ligand atoms without altloc."""
+    sites = [
+        {**make_site([alt], weight, altloc=alt), "residue": "CA", "sequence": 1312, "metal": "CA"}
+        for alt, weight in (("A", 0.7), ("B", 0.3))
+    ]
+    model_path = DATA / "models" / "2ixt.cif.gz"
+    disulfides = ["A/CYS 51/SG - A/CYS 65/SG.A", "B/CYS 51/SG - B/CYS 65/SG.A"]
+    assert run_links(tmp_path, model_path, sites[:1]) == ([
+        "A/ASN 29/OD1 - A/CA 1312/CA.B", "A/ASP 98/OD1.B - A/CA 1312/CA.B", "A/ASP 98/OD2.B - A/CA 1312/CA.B",
+        "A/CA 1312/CA.B - A/GLU 49/OE1.B", "A/CA 1312/CA.B - A/GLU 49/OE2.B", "A/CA 1312/CA.B - A/HOH 2075/O",
+        *disulfides,
+    ], disulfides)
+    assert run_links(tmp_path, model_path, sites) == (disulfides, disulfides)
