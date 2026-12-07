@@ -15,6 +15,7 @@ from metalCoord.analysis.conformers import (
     metal_position,
     plan_conformers,
     rank_choices,
+    site_letters,
 )
 from metalCoord.cif.utils import ATOM_ID, TYPE_SYMBOL, COORDS
 from metalCoord.config import Config
@@ -1766,13 +1767,15 @@ def _build_sites(
 def _warn_left_out(choice, sites: list) -> None:
     """Warns about the conformers of one residue that have a site which is not written."""
     written = list(choice.sites.values())
-    left_out = {l for s in sites if s not in written for l in s.conformers}
+    left_out = {l for s in sites if s not in written for l in site_letters(s)}
     left_out -= set(choice.letters)
     if not left_out:
         return
 
     site = sites[0]
-    message = f"{site.chain.name} - {site.residue.name} - {site.residue.seqid}: conformer {'+'.join(choice.letters)} is used, {', '.join(sorted(left_out))} left out."
+    used = "+".join(choice.letters) or "blank"
+    others = ", ".join(letter or "blank" for letter in sorted(left_out))
+    message = f"{site.chain.name} - {site.residue.name} - {site.residue.seqid}: conformer {used} is used, {others} left out."
     for s in written:
         if s.conformers and not set(choice.letters) & set(s.conformers):
             message += f" {s.metal.name} keeps conformer {'+'.join(s.conformers)}."
@@ -1898,7 +1901,7 @@ def get_ligands(
     for metal, error in failed:
         if metal_position(Ligand(metal)) not in valid:
             raise error
-        Logger().warning(f"Altloc {altloc_code(metal)} of the metal is skipped. {error}")
+        Logger().warning(f"Altloc {altloc_code(metal) or 'blank'} of the metal is skipped. {error}")
 
     if only_best or Config().conformers == "off":
         structures = _select_conformers(structures, accepts)

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from metalCoord.analysis.classify import find_classes_pdb, get_structures
-from metalCoord.analysis.conformers import metal_position
+from metalCoord.analysis.conformers import clean_altloc, metal_position
 from metalCoord.analysis.structures import CifConsistencyError
 from metalCoord.config import Config
 from metalCoord.logging import Logger
@@ -138,6 +138,38 @@ def test_altloc_copies_of_a_metal_are_one_position(tmp_path, config, mode, lette
     assert [s.metal.atom.altloc for s in sites] == letters
 
 
+def _metal_copies(*copies):
+    """MG copies (altloc, occupancy) 0.3 A apart, with five blank waters."""
+    metals = [
+        atom("MG", "Mg", M1 + [0.3 * i - 0.15, 0, 0], altloc=altloc, occ=occ)
+        for i, (altloc, occ) in enumerate(copies)
+    ]
+    return [residue("MG", "401", metals), *_plane(501, M1), _water(505, M1, ("", 1.0, UP))]
+
+
+@pytest.mark.parametrize(
+    "blank, lettered, altloc, message",
+    [
+        (0.6, 0.4, "", "conformer blank is used, B left out."),
+        (0.4, 0.6, "B", "conformer B is used, blank left out."),
+    ],
+)
+def test_metal_copy_without_altloc_competes(
+    tmp_path, warnings, blank, lettered, altloc, message
+):
+    (site,) = _sites(tmp_path, _metal_copies(("", blank), ("B", lettered)), "MG")
+
+    assert clean_altloc(site.metal.atom.altloc) == altloc
+    assert len(warnings) == 1 and message in warnings[0]
+
+
+def test_selection_after_the_coordination_trim(tmp_path, config):
+    config.max_coordination_number = 4
+    (site,) = _sites(tmp_path, _metal_copies(("A", 0.4), ("B", 0.6)), "MG")
+
+    assert (site.conformers, site.coordination()) == (("B",), 4)
+
+
 def test_get_metal_skips_an_empty_site(tmp_path, config):
     config.conformers = "auto"
     residues = _single(("A", 0.3, UP), ("B", 0.7, AWAY), plane=0)
@@ -205,6 +237,36 @@ def test_opposite_empty_conformers(tmp_path, warnings):
 
     (message,) = warnings
     assert "conformer A is used, B left out. M1 keeps conformer B." in message
+
+
+def test_more_coordinated_metals_beat_the_weight(tmp_path):
+    residues = [
+        _cluster(),
+        *_plane(511, M2),
+        _water(601, M1, ("A", 0.3, UP), ("B", 0.7, AWAY)),
+        _water(602, M2, ("A", 0.3, UP), ("B", 0.7, DOWN)),
+    ]
+    assert _chosen(_sites(tmp_path, residues)) == {"M1": ("A", 1), "M2": ("A", 5)}
+
+
+def test_missing_site_counts_as_zero_weight(tmp_path):
+    # A: (0.45 + 0.5) / 2; C: (0.55 + 0) / 2. Both coordinate one metal.
+    residues = [
+        _cluster(),
+        *_plane(501, M1),
+        _water(601, M1, ("A", 0.45, UP), ("C", 0.55, DOWN)),
+        _water(602, M2, ("A", 0.5, AWAY), ("B", 0.5, UP)),
+    ]
+    assert _chosen(_sites(tmp_path, residues)) == {"M1": ("A", 5), "M2": ("B", 1)}
+
+
+def test_best_choice_when_no_letter_is_accepted_everywhere(tmp_path):
+    residues = _both(*[[("A", 0.6, UP), ("B", 0.4, DOWN)]] * 2)
+    accepted = {("M1", ("A",)), ("M2", ("B",))}
+    sites = _sites(
+        tmp_path, residues, accepts=lambda s: (s.metal.name, s.conformers) in accepted
+    )
+    assert _chosen(sites) == {"M1": ("A", 5), "M2": ("A", 5)}
 
 
 def test_residues_404_and_404c_choose_separately(tmp_path):

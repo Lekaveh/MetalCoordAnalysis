@@ -204,12 +204,22 @@ class ConformerChoice:
     One way to choose a single site for every metal position of a residue.
 
     Attributes:
-        letters (tuple): The altloc letters of the choice; () when no site is split.
+        letters (tuple): The altloc letters of the choice; () when no site is split, ""
+            for a metal copy without altloc next to copies with one.
         sites (dict): The site of each metal position.
     """
 
     letters: tuple
     sites: dict
+
+
+def site_letters(site) -> tuple:
+    """The altloc letters of a site in the choice between sites: "" for an unsplit one."""
+    return tuple(site.conformers) or ("",)
+
+
+def _letter_weight(site, letter) -> float:
+    return site.letter_weights[letter] if letter else site.conformer_weight
 
 
 def _best_site(sites):
@@ -227,7 +237,8 @@ def rank_choices(sites) -> list:
     contribute the same sites form one choice. The choice with more coordinated positions
     wins, then the one with the higher mean weight, then the letter order. A position
     where the choice has no site, or only an empty one while another of its sites has
-    donors, keeps its own best site.
+    donors, keeps its own best site. A metal copy without altloc competes with the
+    lettered copies of its position as the letter "".
 
     Args:
         sites (list): All the sites of the metals of one residue.
@@ -243,8 +254,8 @@ def rank_choices(sites) -> list:
         return [ConformerChoice((), {p: _best_site(g) for p, g in positions.items()})]
 
     choices = defaultdict(tuple)  # the contributed site of each split position -> letters
-    for letter in sorted({letter for site in sites for letter in site.conformers}):
-        groups = [[s for s in positions[p] if letter in s.conformers] for p in split]
+    for letter in sorted({l for p in split for s in positions[p] for l in site_letters(s)}):
+        groups = [[s for s in positions[p] if letter in site_letters(s)] for p in split]
         choices[tuple(_best_site(g) if g else None for g in groups)] += (letter,)
 
     def rank(choice):
@@ -252,7 +263,7 @@ def rank_choices(sites) -> list:
         coordinated = sum(1 for s in contributed if s and s.coordination())
         # the letter weights, not the site weights: a merged site has the sum of its letters
         weight = np.mean(
-            [sum(s.letter_weights[l] for l in letters) if s else 0 for s in contributed]
+            [sum(_letter_weight(s, l) for l in letters) if s else 0 for s in contributed]
         )
         return (-coordinated, -round(float(weight), 3), letters)
 
